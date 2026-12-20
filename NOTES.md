@@ -165,3 +165,10 @@ Power Saving | Hardware Test: Microphone, RGB Strip | Unbind & Reset ("Unbind an
 - Smart shuffle in gym.ino (nextScene): last-played scene sits out NUM_SCENES/2 picks; others weighted by
   (rounds since shown)^2. Simulated: min gap 4, avg ~7, even counts.
 - 7 scenes total; ASan clean for lightrail (19500/391) and kbbq.
+
+## 2026-12-21 — Public GitHub repo
+- https://github.com/namduong93/stackchan-day-in-my-life (public, MIT). README has a cover grid (docs/hero.png) + all 7 GIFs.
+- Not in git (.gitignore): backup/, logs/, NOTES.private.md (MAC, hotspot name, ntfy topic), .venv, build output, .env*.
+- Commits use the GitHub noreply email (repo-local git config), not the personal one.
+- Head servos: the scenes firmware never drives them. SCS0009 on UART 1 Mbps, TX GPIO6 / RX GPIO7, power via IO expander (register unknown).
+  To level the head: hold 2 s -> stock Stack-chan -> Dance app -> `tools/stackchan_ble.py head 0 0`.
