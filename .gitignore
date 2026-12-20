@@ -1,0 +1,14 @@
+# Private: flash backups contain the saved Wi-Fi password, logs contain device IDs
+backup/
+logs/
+NOTES.private.md
+*.bin
+.env*
+
+# Build output and tools
+.venv/
+gym/build/
+gym/host/preview_host
+gym/preview/
+__pycache__/
+.DS_Store

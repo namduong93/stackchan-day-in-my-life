@@ -1,0 +1,2007 @@
+// "Day in the life" pixel scenes for Stack-chan's 320x240 screen.
+// Pure C++ (no Arduino): the robot draws through M5Canvas, the Mac preview (host/preview_host.cpp)
+// draws into a framebuffer, so both run exactly this code.
+#pragma once
+#include <stdint.h>
+#include <stdio.h>
+
+static inline constexpr uint16_t RGB(uint8_t r, uint8_t g, uint8_t b) {
+  return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+}
+
+enum Font { F_SMALL = 0, F_TINY = 1, F_BIG = 2, F_HINT = 3 };  // Font0 6x8, TomThumb, Font8x8 x2, Font8x8 x1
+
+struct Gfx {
+  virtual void fillRect(int x, int y, int w, int h, uint16_t c) = 0;
+  virtual void text(const char* s, int x, int y, uint16_t c, Font f) = 0;  // top-left anchored
+  virtual int textWidth(const char* s, Font f) = 0;
+  virtual ~Gfx() {}
+};
+
+// ---------------------------------------------------------------- palette
+static constexpr uint16_t C_OUT = RGB(10, 10, 14), C_BODY = RGB(240, 240, 236), C_EYE = RGB(16, 16, 20),
+    C_HAIR = RGB(28, 26, 30), C_PHONE = RGB(52, 52, 60), C_PHONE2 = RGB(96, 96, 108), C_BLUSH = RGB(255, 140, 150),
+    C_SWEAT = RGB(110, 200, 255), C_TEXT = RGB(250, 250, 250), C_SHOE = RGB(246, 246, 246), C_SHOE2 = RGB(40, 110, 230),
+    C_CLOUD = RGB(232, 240, 250), C_CLOUD2 = RGB(170, 185, 205),
+    // gym
+    C_WALL = RGB(28, 32, 58), C_WALL2 = RGB(36, 42, 74), C_FLOOR = RGB(112, 114, 120), C_FLOOR2 = RGB(88, 90, 96),
+    C_SHADE = RGB(190, 192, 200), C_TEE_BLK = RGB(36, 36, 42), C_TEE_BLK2 = RGB(62, 62, 72), C_BAR = RGB(170, 175, 185),
+    C_PLATE = RGB(40, 40, 48), C_PLATE2 = RGB(220, 60, 60), C_SIGN = RGB(250, 250, 250), C_SIGN2 = RGB(214, 28, 44),
+    C_SIGNTXT = RGB(214, 28, 44), C_SIGNDK = RGB(58, 58, 64), C_SIGNGR = RGB(150, 150, 156),
+    // bus
+    C_SKY = RGB(168, 212, 242), C_SKY2 = RGB(204, 230, 248), C_CITY = RGB(128, 150, 176), C_CITY2 = RGB(150, 172, 196),
+    C_CITYWIN = RGB(196, 214, 232), C_ROAD = RGB(74, 76, 82), C_LANE = RGB(236, 236, 236), C_KERB = RGB(196, 196, 200),
+    C_PATH = RGB(138, 138, 144), C_PATH2 = RGB(118, 118, 124), C_TEE_BRN = RGB(128, 88, 58), C_TEE_BRN2 = RGB(150, 108, 74),
+    C_KHAKI = RGB(246, 238, 196), C_KHAKI2 = RGB(226, 216, 170), C_PACK = RGB(46, 56, 78), C_PACK2 = RGB(30, 36, 52),
+    C_CANYON = RGB(236, 154, 128), C_CANYONRIM = RGB(184, 128, 72),  // Pixel 11 Pro XL "Canyon": peach back, copper-gold frame
+    C_BUS = RGB(244, 246, 248), C_BUSBLUE = RGB(0, 118, 200), C_GLASS = RGB(52, 74, 96),
+    C_GLASS2 = RGB(90, 120, 148), C_INSIDE = RGB(40, 44, 50), C_LED = RGB(255, 150, 30), C_TYRE = RGB(24, 24, 28),
+    C_HUB = RGB(150, 150, 158), C_SHELTER = RGB(176, 206, 224), C_POLE = RGB(120, 124, 132), C_STOPSIGN = RGB(0, 92, 170),
+    C_GREEN = RGB(60, 230, 90), C_READER = RGB(30, 30, 34),
+    C_OPALW = RGB(236, 236, 232), C_OPALO = RGB(244, 124, 32), C_OPALG = RGB(30, 120, 60),
+    C_CLAWDTEE = RGB(236, 116, 52),
+    C_BUSBODY = RGB(36, 128, 206), C_BUSSTRIPE = RGB(240, 244, 248), C_BUSSKIRT = RGB(18, 78, 150);
+
+// ---------------------------------------------------------------- grid helpers
+struct Grid {
+  Gfx& g;
+  int s, ox = 0, oy = 0;          // scale (screen px per logical px) and logical offset
+  int clipX0 = -10000, clipX1 = 10000;  // only draw logical columns [clipX0, clipX1)
+  Grid(Gfx& g_, int s_) : g(g_), s(s_) {}
+  void px(int x, int y, int w, int h, uint16_t c) {
+    if (x < clipX0) { w -= clipX0 - x; x = clipX0; }
+    if (x + w > clipX1) w = clipX1 - x;
+    if (w <= 0 || h <= 0) return;
+    g.fillRect((x + ox) * s, (y + oy) * s, w * s, h * s, c);
+  }
+  void box(int x, int y, int w, int h, uint16_t fill) { px(x, y, w, h, C_OUT); px(x + 1, y + 1, w - 2, h - 2, fill); }
+  void frame(int x, int y, int w, int h, uint16_t c) {
+    px(x, y, w, 1, c); px(x, y + h - 1, w, 1, c); px(x, y, 1, h, c); px(x + w - 1, y, 1, h, c);
+  }
+  void blob(int x, int y, int w, int h, uint16_t fill, uint16_t edge) {  // rounded rect
+    px(x + 1, y, w - 2, h, edge); px(x, y + 1, w, h - 2, edge); px(x + 1, y + 1, w - 2, h - 2, fill);
+  }
+  int sx(int x) const { return (x + ox) * s; }  // logical -> screen
+  int sy(int y) const { return (y + oy) * s; }
+};
+
+static const char* LOGO[10] = {"......XX..", "......XX..", ".....XX...", ".....XX...", "XXXXX.....",
+                               "XXXXX.XXXX", "......XXXX", "...XX.....", "...XX.....", "..XX......"};
+static void drawLogo(Gfx& g, int x, int y) {  // tiny white mark, screen-pixel resolution
+  for (int r = 0; r < 10; r++)
+    for (int c = 0; c < 10; c++)
+      if (LOGO[r][c] == 'X') g.fillRect(x + c, y + r, 1, 1, C_TEXT);
+}
+
+// his phone: Pixel 11 Pro XL in Canyon (peach body, copper-gold rim instead of a black outline)
+static inline void canyonPhone(Grid& G, int x, int y, int w, int h) {
+  G.px(x, y, w, h, C_CANYONRIM);
+  G.px(x + 1, y + 1, w - 2, h - 2, C_CANYON);
+}
+
+static inline int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+static inline int lerpi(int a, int b, int t, int T) { t = clampi(t, 0, T); return a + (int)((int64_t)(b - a) * t / T); }
+static inline int easeOut(int a, int b, int t, int T) {  // fast start, slow stop
+  t = clampi(t, 0, T); int64_t u = (int64_t)t * 1000 / T; int64_t e = 1000 - (1000 - u) * (1000 - u) / 1000;
+  return a + (int)((int64_t)(b - a) * e / 1000);
+}
+static inline int easeIn(int a, int b, int t, int T) {  // slow start, fast end
+  t = clampi(t, 0, T); int64_t u = (int64_t)t * 1000 / T; return a + (int)((int64_t)(b - a) * (u * u / 1000) / 1000);
+}
+
+// Shared head: white Stack-chan head, black hair, over-ear headphones, glasses.
+// (x,y) = head top-left, 20x13. look: -1 left, 0 ahead, 1 right; down: eyes lowered (looking at phone).
+static inline void drawHead(Grid& G, int x, int y, int look, bool down) {
+  G.box(x, y, 20, 13, C_BODY);
+  G.px(x + 1, y + 1, 18, 2, C_HAIR);
+  G.px(x + 1, y - 2, 18, 1, C_PHONE);
+  G.px(x - 1, y - 1, 2, 1, C_PHONE); G.px(x + 19, y - 1, 2, 1, C_PHONE);
+  G.px(x - 2, y, 1, 4, C_PHONE);     G.px(x + 21, y, 1, 4, C_PHONE);
+  G.box(x - 3, y + 4, 4, 7, C_PHONE); G.px(x - 2, y + 5, 1, 5, C_PHONE2);
+  G.box(x + 19, y + 4, 4, 7, C_PHONE); G.px(x + 21, y + 5, 1, 5, C_PHONE2);
+  const int ey = y + 6;
+  G.frame(x + 2, ey - 2, 6, 5, C_OUT);
+  G.frame(x + 12, ey - 2, 6, 5, C_OUT);
+  G.px(x + 8, ey - 1, 4, 1, C_OUT);
+  const int ex = look, eyy = down ? 1 : 0;
+  G.px(x + 4 + ex, ey - 1 + eyy + (down ? 0 : 1), 2, 2, C_EYE);
+  G.px(x + 14 + ex, ey - 1 + eyy + (down ? 0 : 1), 2, 2, C_EYE);
+  G.px(x + 8, ey + 4, 4, 1, C_EYE);  // calm mouth
+  G.px(x + 2, ey + 3, 2, 1, C_BLUSH); G.px(x + 16, ey + 3, 2, 1, C_BLUSH);
+}
+
+// Every scene's floor starts at screen row 200 (FLOOR_Y) so the ground doesn't jump between scenes.
+// Colours may differ per scene. sharedFloor() is the footpath version.
+static const int FLOOR_Y = 200;
+static inline void sharedFloor(Gfx& g) {
+  g.fillRect(0, FLOOR_Y, 320, 240 - FLOOR_Y, C_PATH);
+  g.fillRect(0, FLOOR_Y + 12, 320, 2, C_PATH2);
+  for (int x = 0; x < 320; x += 24) g.fillRect(x, FLOOR_Y, 2, 240 - FLOOR_Y, C_PATH2);
+}
+
+// =================================================================== GYM (80x60 grid, 4 px)
+// 6 slow reps of overhead press, then a short hold. 15 s.
+// Every scene is exactly SCENE_MS long, so they all feel the same length.
+static const uint32_t SCENE_MS = 15000;
+static const uint32_t GYM_FRAME_MS = 400, GYM_REPS = 6, GYM_END_HOLD_MS = SCENE_MS - GYM_REPS * 6 * GYM_FRAME_MS;  // 14.4 s of reps + 0.6 s
+static const uint32_t GYM_LEN_MS = GYM_REPS * 6 * GYM_FRAME_MS + GYM_END_HOLD_MS;
+
+static void gymRoom(Grid& G) {
+  Gfx& g = G.g;
+  G.px(0, 0, 80, 50, C_WALL);
+  for (int x = 0; x < 80; x += 10) G.px(x, 0, 1, 50, C_WALL2);
+  // gym floor: own colours, same height as every scene's floor (screen rows 200..239)
+  G.px(0, 50, 80, 10, C_FLOOR);
+  for (int x = 0; x < 80; x += 8) G.px(x + ((x / 8) % 2) * 4, 52, 3, 1, C_FLOOR2);
+  for (int x = 2; x < 80; x += 8) G.px(x, 56, 3, 1, C_FLOOR2);
+  G.box(58, 40, 22, 10, C_SHADE);
+  for (int i = 0; i < 4; i++) { G.px(60 + i * 5, 42, 2, 3, C_PLATE2); G.px(60 + i * 5, 46, 2, 3, C_PLATE2); }
+  G.px(58, 34, 22, 6, C_SIGN2);
+  G.px(59, 35, 20, 4, C_SIGN);
+  const int x0 = 276 - g.textWidth("SNAP FITNESS", F_SMALL) / 2, xf = x0 + g.textWidth("SNAP ", F_SMALL);
+  for (int dx = 0; dx <= 1; dx++) {  // bold
+    g.text("SNAP", x0 + dx, 141, C_SIGNTXT, F_SMALL);
+    g.text("FITNESS", xf + dx, 141, C_SIGNDK, F_SMALL);
+  }
+  const int x1 = 276 - g.textWidth("24/7", F_TINY) / 2;
+  g.text("24", x1, 150, C_SIGNDK, F_TINY);
+  g.text("/", x1 + g.textWidth("24", F_TINY), 150, C_SIGNGR, F_TINY);
+  g.text("7", x1 + g.textWidth("24/", F_TINY), 150, C_SIGNDK, F_TINY);
+}
+
+// pose: 0 = bar at chest (straining), 1 = in front of mouth, 2 = top at forehead (tired); puff = breath cloud
+static void gymLifter(Grid& G, int pose, int tick, bool puff) {
+  G.ox = -6;
+  const int dip = (pose == 0) ? 2 : (pose == 1 ? 1 : 0);
+  const int feetY = 50, bodyTop = 30 + dip, bodyH = 10, hips = bodyTop + bodyH - 1, headTop = bodyTop - 12;
+  const int shoulderY = bodyTop + 2;
+  const int barY = (pose == 0) ? bodyTop + 1 : (pose == 1 ? headTop + 9 : headTop + 1);
+
+  G.box(34, hips, 4, feetY - hips, C_BODY);
+  G.box(42, hips, 4, feetY - hips, C_BODY);
+  G.box(33, hips - 1, 14, 6, C_TEE_BLK);
+  G.px(40, hips + 1, 1, 4, C_OUT);
+  G.box(33, feetY - 4, 6, 4, C_SHOE);
+  G.box(41, feetY - 4, 6, 4, C_SHOE);
+  G.g.fillRect(G.sx(36), G.sy(feetY - 3) + 1, 3, 3, C_SHOE2);
+  G.g.fillRect(G.sx(44), G.sy(feetY - 3) + 1, 3, 3, C_SHOE2);
+
+  G.box(32, bodyTop, 16, bodyH, C_TEE_BLK);
+  G.px(34, bodyTop + 1, 12, 1, C_TEE_BLK2);
+  drawLogo(G.g, G.sx(43), G.sy(bodyTop) + 10);  // on HIS left chest
+
+  G.box(30, headTop, 20, 13, C_BODY);
+  G.px(31, headTop + 1, 18, 2, C_HAIR);
+  G.px(31, headTop - 2, 18, 1, C_PHONE);
+  G.px(29, headTop - 1, 2, 1, C_PHONE); G.px(49, headTop - 1, 2, 1, C_PHONE);
+  G.px(28, headTop, 1, 4, C_PHONE);     G.px(51, headTop, 1, 4, C_PHONE);
+  G.box(27, headTop + 4, 4, 7, C_PHONE); G.px(28, headTop + 5, 1, 5, C_PHONE2);
+  G.box(49, headTop + 4, 4, 7, C_PHONE); G.px(51, headTop + 5, 1, 5, C_PHONE2);
+  const int ey = headTop + 6;
+  G.frame(32, ey - 2, 6, 5, C_OUT);
+  G.frame(42, ey - 2, 6, 5, C_OUT);
+  G.px(38, ey - 1, 4, 1, C_OUT);
+  if (pose == 0) {
+    G.px(34, ey - 1, 1, 1, C_EYE); G.px(35, ey, 1, 1, C_EYE); G.px(34, ey + 1, 1, 1, C_EYE);
+    G.px(45, ey - 1, 1, 1, C_EYE); G.px(44, ey, 1, 1, C_EYE); G.px(45, ey + 1, 1, 1, C_EYE);
+    G.px(37, ey + 4, 6, 1, C_EYE);
+  } else if (pose == 1) {
+    G.px(34, ey, 2, 2, C_EYE); G.px(44, ey, 2, 2, C_EYE);
+    G.px(38, ey + 4, 4, 1, C_EYE);
+  } else {
+    G.px(34, ey, 3, 1, C_EYE); G.px(43, ey, 3, 1, C_EYE);
+    G.px(39, ey + 3, 2, 2, C_EYE);
+  }
+  G.px(32, ey + 3, 2, 1, C_BLUSH); G.px(46, ey + 3, 2, 1, C_BLUSH);
+  const int drip = (tick / 3) % 3;
+  G.px(40, headTop + 3, 1, 1, C_SWEAT);
+  G.px(45, ey + 3 + drip % 2, 1, 2, C_SWEAT);
+
+  G.box(26, barY, 4, shoulderY - barY + 3, C_BODY);
+  G.box(50, barY, 4, shoulderY - barY + 3, C_BODY);
+  G.box(28, shoulderY - 1, 5, 4, C_TEE_BLK);
+  G.box(47, shoulderY - 1, 5, 4, C_TEE_BLK);
+  G.px(22, barY, 36, 2, C_BAR);
+  G.box(20, barY - 4, 3, 10, C_PLATE);
+  G.box(17, barY - 3, 3, 8, C_PLATE2);
+  G.box(57, barY - 4, 3, 10, C_PLATE);
+  G.box(60, barY - 3, 3, 8, C_PLATE2);
+  G.px(16, barY, 1, 2, C_BAR); G.px(63, barY, 1, 2, C_BAR);
+  G.box(26, barY - 1, 4, 4, C_BODY);
+  G.box(50, barY - 1, 4, 4, C_BODY);
+  if (puff) G.blob(56, ey + 2, 6, 5, C_CLOUD, C_CLOUD2);
+  G.ox = 0;
+}
+
+// returns true when the scene is finished
+static bool sceneGym(Gfx& g, uint32_t ms) {
+  static const int seq[] = {0, 0, 1, 2, 2, 1};
+  Grid G(g, 4);
+  const uint32_t maxFrame = GYM_REPS * 6;  // after this: rack the bar and hold
+  uint32_t f = ms / GYM_FRAME_MS;
+  const bool finished = f >= maxFrame;
+  if (finished) f = maxFrame;
+  const int step = finished ? 0 : (int)(f % 6);
+  const int reps = clampi((int)((f + 3) / 6), 0, GYM_REPS);
+  gymRoom(G);
+  gymLifter(G, seq[step], (int)f, !finished && step == 3);
+  char buf[16];
+  snprintf(buf, sizeof buf, "REPS %d", reps);
+  g.text(buf, 6, 6, C_TEXT, F_BIG);
+  return ms >= GYM_LEN_MS;
+}
+
+// =================================================================== BUS 378 (160x120 grid, 2 px)
+// Seen from his right: he waits side-on, the 378 pulls in, doors open, he turns around, steps up,
+// turns left inside the door and taps the Opal reader with his phone (Canyon), walks in, doors close,
+// bus leaves. ~15 s.
+namespace bus {
+static const int FEET = 101, STOP_X = 59, L = 120, TOP = 31, BOT = 81;  // wheels end on the road (y 89), he stands by the kerb
+static const int DOOR_DX = 12, DOOR_W = 20, DOOR_TOP = TOP + 13, DOOR_FLOOR = BOT - 1;
+static const uint32_t T_ARRIVE = 3600, T_STOPPED = 6200, T_DOOR_OPEN = 6800, T_TURN = 7300, T_UP = 8600,
+                      T_LOOK_LEFT = 9000, T_BEEP = 9500, T_TAP_END = 10300, T_GONE = 11000, T_DOOR_SHUT = 11600,
+                      T_LEAVE_END = 14200, T_END = SCENE_MS;
+static const int WAIT_X = 80;   // middle of the screen; the bus door stops right behind him
+static const int DOOR_CX = STOP_X + DOOR_DX + DOOR_W / 2;  // door centre when the bus is stopped
+
+static void scenery(Grid& G) {
+  G.px(0, 0, 160, 30, C_SKY2);
+  G.px(0, 30, 160, 28, C_SKY);
+  const int bx[] = {0, 18, 30, 52, 70, 92, 108, 130, 146};
+  const int bw[] = {16, 11, 20, 16, 20, 14, 20, 14, 14};
+  const int bh[] = {26, 38, 20, 32, 24, 40, 28, 22, 34};
+  for (int i = 0; i < 9; i++) {
+    G.px(bx[i], 58 - bh[i], bw[i], bh[i], (i % 2) ? C_CITY2 : C_CITY);
+    for (int wy = 58 - bh[i] + 3; wy < 55; wy += 5)
+      for (int wx = bx[i] + 2; wx < bx[i] + bw[i] - 2; wx += 4) G.px(wx, wy, 2, 2, C_CITYWIN);
+  }
+  G.px(0, 58, 160, 34, C_ROAD);
+  for (int x = 4; x < 160; x += 16) G.px(x, 74, 8, 1, C_LANE);
+  G.px(0, 92, 160, 2, C_KERB);
+  G.px(0, 94, 160, 6, C_PATH);
+  for (int x = 0; x < 160; x += 12) G.px(x, 94, 1, 6, C_PATH2);
+  sharedFloor(G.g);
+}
+
+// shelter + stop sign stand on the footpath, in FRONT of the bus
+static void stopFront(Grid& G) {
+  Gfx& g = G.g;
+  // left to right: him, the stop sign, then the shelter tucked into the far right corner
+  G.px(138, 66, 24, 3, C_POLE);
+  G.px(139, 69, 2, 33, C_POLE);
+  G.px(141, 70, 20, 26, C_SHELTER);
+  G.px(143, 72, 5, 22, C_SKY2);
+  G.px(142, 96, 18, 2, C_POLE);
+  G.px(128, 54, 2, 50, C_POLE);
+  // blue bus-stop sign with a white ring and a white "B"
+  G.blob(123, 44, 12, 12, C_STOPSIGN, C_OUT);
+  const int ccx = G.sx(129), ccy = G.sy(50);
+  for (int yy = -8; yy <= 8; yy++)
+    for (int xx = -8; xx <= 8; xx++) {
+      const int d2 = xx * xx + yy * yy;
+      if (d2 >= 36 && d2 <= 56) g.fillRect(ccx + xx, ccy + yy, 1, 1, C_TEXT);
+    }
+  static const char* BGLYPH[7] = {"XXXX.", "X...X", "X...X", "XXXX.", "X...X", "X...X", "XXXX."};
+  for (int r = 0; r < 7; r++)  // pixel "B", exactly centred in the ring
+    for (int c = 0; c < 5; c++)
+      if (BGLYPH[r][c] == 'X') g.fillRect(ccx - 2 + c, ccy - 3 + r, 1, 1, C_TEXT);
+  G.box(124, 57, 10, 6, C_TEXT);
+  g.text("378", G.sx(125) + 1, G.sy(58) + 1, C_OUT, F_SMALL);
+}
+
+// Bus, front (left end) at x. door 0..100 open. Opal reader is INSIDE the doorway, on the left wall.
+static void drawBus(Grid& G, int x, int door, bool beep) {
+  Gfx& g = G.g;
+  G.box(x, TOP, L, BOT - TOP, C_BUSBODY);
+  G.px(x + 1, TOP + 1, L - 2, 2, C_GLASS2);
+  G.px(x + 1, TOP + 4, 6, 26, C_GLASS);
+  G.px(x + 2, TOP + 5, 2, 10, C_GLASS2);
+  const int tw = g.textWidth("Bus:378", F_SMALL);       // black sign sized to the text
+  G.px(x + 9, TOP + 3, (tw + 1) / 2 + 2, 7, C_OUT);
+  if (G.clipX0 < -1000) g.text("Bus:378", G.sx(x + 10) + 1, G.sy(TOP + 4) + 1, C_LED, F_SMALL);
+  for (int wx = x + 34; wx < x + L - 8; wx += 14) {
+    G.px(wx, TOP + 12, 12, 16, C_GLASS);
+    G.px(wx + 1, TOP + 13, 3, 6, C_GLASS2);
+  }
+  G.px(x + 1, TOP + 34, L - 2, 3, C_BUSSTRIPE);
+  G.px(x + 1, BOT - 5, L - 2, 4, C_BUSSKIRT);
+  const int dx = x + DOOR_DX;
+  G.px(dx, DOOR_TOP, DOOR_W, DOOR_FLOOR - DOOR_TOP, C_INSIDE);
+  G.px(dx, DOOR_FLOOR - 2, DOOR_W, 2, C_HUB);                      // step
+  // Opal reader inside, left wall: white body, orange Opal band, green screen (bright on tap)
+  G.box(dx + 1, DOOR_TOP + 8, 4, 9, C_OPALW);
+  G.px(dx + 2, DOOR_TOP + 9, 2, 1, C_OPALO);
+  G.px(dx + 2, DOOR_TOP + 11, 2, 3, beep ? C_GREEN : C_OPALG);
+  const int panel = (DOOR_W / 2) * (100 - door) / 100;
+  if (panel > 0) {
+    G.px(dx, DOOR_TOP, panel, DOOR_FLOOR - DOOR_TOP, C_GLASS);
+    G.px(dx + DOOR_W - panel, DOOR_TOP, panel, DOOR_FLOOR - DOOR_TOP, C_GLASS);
+    G.px(dx + panel - 1, DOOR_TOP, 1, DOOR_FLOOR - DOOR_TOP, C_OUT);
+    G.px(dx + DOOR_W - panel, DOOR_TOP, 1, DOOR_FLOOR - DOOR_TOP, C_OUT);
+  }
+  G.frame(dx - 1, DOOR_TOP - 1, DOOR_W + 2, DOOR_FLOOR - DOOR_TOP + 1, C_OUT);
+  const int wheels[2] = {x + 34, x + 96};
+  for (int wx : wheels) {
+    G.px(wx + 1, BOT - 4, 12, 12, C_TYRE);
+    G.px(wx, BOT - 3, 14, 10, C_TYRE);
+    G.px(wx + 4, BOT, 6, 4, C_HUB);
+  }
+  G.px(x + 1, TOP + 31, 3, 3, RGB(255, 236, 150));
+}
+
+// head in profile: hair on top + back, one headphone cup, one glasses lens. dir +1 faces right.
+static void sideHead(Grid& G, int cx, int headTop, int dir, bool down, bool phones = true) {
+  auto FX = [&](int dx, int w) { return dir > 0 ? cx + dx : cx - dx - w; };
+  G.box(FX(-8, 16), headTop, 16, 13, C_BODY);
+  G.px(FX(-7, 14), headTop + 1, 14, 2, C_HAIR);
+  G.px(FX(-7, 4), headTop + 1, 4, 7, C_HAIR);
+  if (phones) {
+    // headphones in profile: band over the crown, running straight down into a big round ear cup
+    G.px(FX(-6, 8), headTop - 1, 8, 1, C_PHONE);    // band over the top of the head
+    G.px(FX(-4, 2), headTop, 2, 4, C_PHONE);          // ONE leg, straight down into the cup
+    G.blob(FX(-7, 7), headTop + 3, 7, 8, C_PHONE, C_OUT);
+    G.px(FX(-5, 3), headTop + 5, 3, 4, C_PHONE2);
+  } else {
+    G.blob(FX(-4, 4), headTop + 5, 4, 5, C_BODY, C_OUT);  // ear: plain, outlined
+  }
+  const int ey = headTop + 6;
+  G.frame(FX(2, 5), ey - 2, 5, 5, C_OUT);
+  G.px(FX(0, 2), ey - 1, 2, 1, C_OUT);
+  G.px(FX(4, 2), ey - 1 + (down ? 2 : 1), 2, 2, C_EYE);
+  G.px(FX(5, 2), ey + 4, 2, 1, C_EYE);
+  G.px(FX(2, 2), ey + 3, 2, 1, C_BLUSH);
+}
+
+// --- him, side view. dir = +1 facing right, -1 facing left. pose: 0 stand, 1/2 walk, 3 phone check, 4 tap
+static void drawMeSide(Grid& G, int cx, int feet, int dir, int pose, bool beep, uint16_t tee = C_TEE_BRN,
+                       uint16_t pants = C_KHAKI, uint16_t pants2 = C_KHAKI2, bool shorts = false) {
+  auto FX = [&](int dx, int w) { return dir > 0 ? cx + dx : cx - dx - w; };
+  const int shirtTop = feet - 22, hips = shirtTop + 9, headTop = shirtTop - 12;
+  // legs: back leg darker; walking swings them
+  // standing side-on the legs line up = one leg; walking splits them into two
+  const bool walking = pose == 1 || pose == 2;
+  int front = -2, back = -2;
+  if (pose == 1) { front = 1; back = -5; }
+  if (pose == 2) { front = -4; back = 0; }
+  if (walking) {
+    G.box(FX(back, 4), hips, 4, feet - 2 - hips, pants2);
+    if (shorts) G.box(FX(back, 4), hips + 5, 4, feet - 2 - hips - 5, C_BODY);
+    G.box(FX(back - 1, 6), feet - 3, 6, 3, C_SHOE);
+  }
+  G.box(FX(front, 4), hips, 4, feet - 2 - hips, pants);
+  if (shorts) G.box(FX(front, 4), hips + 5, 4, feet - 2 - hips - 5, C_BODY);
+  G.box(FX(front - 1, 6), feet - 3, 6, 3, C_SHOE);
+  G.g.fillRect(G.sx(FX(front + 2, 1)), G.sy(feet - 2), 2, 2, C_SHOE2);
+  // backpack on his back, brown tee
+  G.box(FX(-10, 6), shirtTop, 6, 10, C_PACK);
+  G.px(FX(-9, 2), shirtTop + 4, 2, 4, C_PACK2);
+  G.box(FX(-5, 10), shirtTop, 10, 10, tee);
+  G.px(FX(-3, 2), shirtTop + 1, 2, 7, C_PACK2);  // strap
+  sideHead(G, cx, headTop, dir, pose == 3);
+  // arm
+  if (pose == 3) {         // phone check: forearm forward, phone (Canyon)
+    G.box(FX(-2, 4), shirtTop + 1, 4, 4, tee);
+    G.box(FX(0, 7), shirtTop + 4, 7, 3, C_BODY);
+    canyonPhone(G, FX(5, 3), shirtTop, 3, 6);
+  } else if (pose == 4) {  // tap: arm straight forward, phone (Canyon) on the reader
+    G.box(FX(-2, 4), shirtTop + 1, 4, 4, tee);
+    G.box(FX(1, 6), shirtTop + 1, 6, 3, C_BODY);
+    canyonPhone(G, FX(6, 3), shirtTop - 2, 3, 6);
+    if (beep) { G.px(FX(10, 1), shirtTop - 3, 1, 1, C_GREEN); G.px(FX(10, 2), shirtTop, 2, 1, C_GREEN);
+                G.px(FX(10, 1), shirtTop + 3, 1, 1, C_GREEN); }
+  } else {
+    const int swing = (pose == 1) ? 1 : (pose == 2 ? -1 : 0);
+    G.box(FX(-2 + swing, 4), shirtTop + 1, 4, 4, tee);
+    G.box(FX(-2 + swing, 4), shirtTop + 4, 4, 5, C_BODY);
+  }
+}
+
+// --- him from behind (walking to the door): hair, headphones, big backpack
+static void drawMeBack(Grid& G, int cx, int feet, int phase, bool tapLeft = false, bool beep = false) {
+  const int shirtTop = feet - 22, hips = shirtTop + 9, headTop = shirtTop - 12;
+  const int la = phase == 1 ? 1 : 0, lb = phase == 2 ? 1 : 0;
+  G.box(cx - 6, hips, 5, feet - 2 - hips - la, C_KHAKI);
+  G.box(cx + 1, hips, 5, feet - 2 - hips - lb, C_KHAKI);
+  G.box(cx - 7, feet - 3 - la, 6, 3, C_SHOE);
+  G.box(cx + 1, feet - 3 - lb, 6, 3, C_SHOE);
+  G.box(cx - 8, shirtTop, 16, 10, C_TEE_BRN);
+  G.box(cx - 10, shirtTop + 1, 4, 5, C_TEE_BRN); G.box(cx + 6, shirtTop + 1, 4, 5, C_TEE_BRN);
+  if (tapLeft) {  // left arm reaches out to the reader, small phone (Canyon)
+    G.box(cx - 13, shirtTop + 1, 5, 3, C_BODY);
+    canyonPhone(G, cx - 15, shirtTop - 2, 3, 6);
+    if (beep) { G.px(cx - 18, shirtTop - 3, 1, 1, C_GREEN); G.px(cx - 19, shirtTop, 2, 1, C_GREEN);
+                G.px(cx - 18, shirtTop + 3, 1, 1, C_GREEN); }
+  } else {
+    G.box(cx - 10, shirtTop + 5, 4, 6 - lb, C_BODY);
+  }
+  G.box(cx + 6, shirtTop + 5, 4, 6 - la, C_BODY);
+  G.box(cx - 7, shirtTop - 1, 14, 12, C_PACK);        // backpack
+  G.px(cx - 4, shirtTop + 5, 8, 4, C_PACK2);           // front pocket
+  G.px(cx - 2, shirtTop - 2, 4, 1, C_PACK2);           // handle
+  if (tapLeft) { sideHead(G, cx, headTop, -1, false); return; }  // only the head turns left
+  G.box(cx - 10, headTop, 20, 13, C_BODY);
+  G.px(cx - 9, headTop + 1, 18, 9, C_HAIR);            // back of the head = hair
+  G.px(cx - 9, headTop - 2, 18, 1, C_PHONE);
+  G.px(cx - 11, headTop - 1, 2, 1, C_PHONE); G.px(cx + 9, headTop - 1, 2, 1, C_PHONE);
+  G.px(cx - 12, headTop, 1, 4, C_PHONE);     G.px(cx + 11, headTop, 1, 4, C_PHONE);  // band down to the cups
+  G.blob(cx - 14, headTop + 3, 5, 8, C_PHONE, C_OUT); G.blob(cx + 9, headTop + 3, 5, 8, C_PHONE, C_OUT);
+}
+}  // namespace bus
+
+static const uint32_t BUS_LEN_MS = bus::T_END;
+
+static bool sceneBus(Gfx& g, uint32_t t) {
+  using namespace bus;
+  Grid G(g, 2);
+  scenery(G);
+
+  int busX = 200, door = 0;
+  if (t >= T_ARRIVE && t < T_STOPPED) busX = easeOut(172, STOP_X, t - T_ARRIVE, T_STOPPED - T_ARRIVE);
+  else if (t >= T_STOPPED && t < T_DOOR_SHUT) busX = STOP_X;
+  else if (t >= T_DOOR_SHUT) busX = easeIn(STOP_X, -140, t - T_DOOR_SHUT, T_LEAVE_END - T_DOOR_SHUT);
+  if (t >= T_STOPPED && t < T_DOOR_OPEN) door = lerpi(0, 100, t - T_STOPPED, T_DOOR_OPEN - T_STOPPED);
+  else if (t >= T_DOOR_OPEN && t < T_GONE) door = 100;
+  else if (t >= T_GONE && t < T_DOOR_SHUT) door = lerpi(100, 0, t - T_GONE, T_DOOR_SHUT - T_GONE);
+  const bool beep = t >= T_BEEP && t < T_GONE;
+
+  if (busX < 165) drawBus(G, busX, door, beep);
+  stopFront(G);
+
+  // him
+  if (t < T_TURN) {                                         // side-on, facing right where the bus comes from
+    int pose = 0;
+    const uint32_t c = t % 3600;
+    if (t < T_ARRIVE && c >= 1200 && c < 2600) pose = 3;   // checking the phone (Canyon)
+    else if (t < T_ARRIVE) pose = ((t / 500) % 4 == 0) ? 1 : 0;
+    drawMeSide(G, WAIT_X, FEET, +1, pose, false);
+  } else if (t < T_UP) {                                    // turned around: walk to the door and step up
+    const int cx = lerpi(WAIT_X, DOOR_CX, t - T_TURN, T_UP - T_TURN);
+    const int feet = lerpi(FEET, DOOR_FLOOR, t - T_TURN, T_UP - T_TURN);
+    drawMeBack(G, cx, feet, 1 + (int)((t / 220) % 2));
+  } else if (t < T_GONE) {                                  // in the doorway: turn head left, tap, walk right
+    const bool tapping = t >= T_LOOK_LEFT && t < T_TAP_END;
+    if (t < T_TAP_END) {
+      drawMeBack(G, DOOR_CX + 1, DOOR_FLOOR, 0, tapping, beep);
+    } else {  // done tapping: turn right and walk down the bus
+      const int cx = lerpi(DOOR_CX + 1, DOOR_CX + 28, t - T_TAP_END, T_GONE - T_TAP_END);
+      drawMeSide(G, cx, DOOR_FLOOR, +1, 1 + (int)((t / 180) % 2), false);
+    }
+    // redraw the bus around the doorway so he is inside it (and disappears as he walks in)
+    G.clipX1 = busX + DOOR_DX - 1;
+    drawBus(G, busX, door, beep);
+    G.clipX0 = busX + DOOR_DX + DOOR_W + 1; G.clipX1 = 10000;
+    drawBus(G, busX, door, beep);
+    G.clipX0 = -10000;
+    stopFront(G);
+  }
+  return t >= T_END;
+}
+
+// =================================================================== OFFICE (160x120 grid, 2 px)
+// Side view: he codes on his MacBook, hits Enter, Claude (the little orange crab) runs around while he
+// scrolls his phone, Claude finishes, he goes back to coding. 20 s.
+namespace office {
+static constexpr uint16_t C_OWALL = RGB(178, 182, 190), C_OWALL2 = RGB(160, 164, 172), C_CARPET = RGB(84, 92, 110),
+    C_CARPET2 = RGB(72, 80, 96), C_MON = RGB(40, 42, 50), C_SCR = RGB(22, 26, 36),
+    C_K1 = RGB(198, 120, 221), C_K2 = RGB(97, 175, 239), C_K3 = RGB(152, 195, 121), C_K4 = RGB(171, 178, 191),
+    C_MAC = RGB(200, 204, 212), C_MAC2 = RGB(150, 154, 164), C_CHAIR = RGB(52, 56, 66),
+    C_PANTS = RGB(128, 130, 138), C_SHIRTY = RGB(255, 244, 172), C_SHIRTY2 = RGB(234, 218, 140),
+    C_CLAWD = RGB(236, 116, 52), C_GLASSTOP = RGB(186, 222, 234), C_GLASSHI = RGB(236, 248, 252),
+    C_GLASSED = RGB(118, 164, 184), C_LEG = RGB(64, 68, 78), C_DESKY = RGB(244, 204, 92), C_DESKY2 = RGB(204, 160, 56),
+    C_NEON = RGB(255, 92, 188), C_NEONHI = RGB(255, 210, 240), C_NEONGLOW = RGB(206, 150, 186),
+    C_PROMPTBG = RGB(40, 46, 60),
+    C_VIOLET = RGB(170, 96, 255), C_LILAC = RGB(176, 130, 245), C_LILAC2 = RGB(150, 100, 230),
+    C_CAB = RGB(222, 224, 228), C_CAB2 = RGB(190, 192, 198), C_DESKLEG = RGB(26, 26, 30),
+    C_MUSBG = RGB(20, 20, 22), C_MUSSIDE = RGB(10, 10, 12), C_MUSROW = RGB(44, 44, 48), C_MUSGRN = RGB(40, 200, 100),
+    C_MUSTXT = RGB(200, 200, 204), C_MUSDIM = RGB(110, 110, 116);
+
+static const int CX = 50, SEAT = 85, FLOOR = 100;   // his position; seat top; floor line (screen row 200)
+static const int DESK_X0 = 58, DESK_X1 = 114, DESK_Y = 76;          // yellow desk top
+static const int RISER_X0 = 82, RISER_X1 = 112, RISER_Y = 70;      // glass monitor stand on the desk
+static const int MB_X = 70, MA_X = 102, M_Y = 37, M_W = 30, M_H = 22;  // dual monitors on one arm: music left, code right
+// Longer than the other scenes on purpose: he prompts, Claude works, he says "continue", Claude works more.
+static const uint32_t OFFICE_MS = 20000;
+// three rounds: he types, hits Enter, Claude replies (crab runs) while he's on his phone
+static const uint32_t T_P1_END = 2500, T_ENTER1 = 2800, B1_START = 2900, B1_END = 6900,   // long prompt
+                      T_P2_START = 7300, T_P2_END = 8500, T_ENTER2 = 8800, B2_START = 8900, B2_END = 12900,  // 2 lines
+                      T_P3_START = 13300, T_P3_END = 14300, T_ENTER3 = 14600, B3_START = 14700, B3_END = 18700;
+static bool working(uint32_t t) {
+  return (t >= B1_START && t < B1_END) || (t >= B2_START && t < B2_END) || (t >= B3_START && t < B3_END);
+}
+static uint32_t workMs(uint32_t t) {  // total running time so far (keeps the crab's position continuous)
+  auto seg = [&](uint32_t a, uint32_t b) { return t <= a ? 0 : (t < b ? t - a : b - a); };
+  return seg(B1_START, B1_END) + seg(B2_START, B2_END) + seg(B3_START, B3_END);
+}
+
+static void bigWindow(Grid& G, int x, int y, int w, int h) {
+  G.px(x, y, w, h, C_OUT);
+  G.px(x + 1, y + 1, w - 2, h - 2, C_SKY);
+  G.px(x + 1, y + 1, w - 2, h / 2, C_SKY2);
+  for (int bx = x + 1, i = 0; bx < x + w - 1; i++) {     // city skyline
+    const int bw = 5 + (i * 3) % 5, bh = 8 + (i * 7) % 14;
+    const int ww = bx + bw > x + w - 1 ? x + w - 1 - bx : bw;
+    G.px(bx, y + h - 1 - bh, ww, bh, (i % 2) ? C_CITY2 : C_CITY);
+    for (int wy = y + h - bh + 1; wy < y + h - 2; wy += 4)
+      for (int wx = bx + 1; wx < bx + ww - 1; wx += 3) G.px(wx, wy, 1, 2, C_CITYWIN);
+    bx += bw + 1;
+  }
+  G.px(x + w / 2, y, 1, h, C_OUT);                       // panes
+  G.px(x, y + h / 2, w, 1, C_OUT);
+}
+
+static void room(Grid& G) {
+  G.px(0, 0, 160, FLOOR, C_OWALL);
+  for (int x = 0; x < 160; x += 20) G.px(x, 0, 1, FLOOR - 2, C_OWALL2);
+  bigWindow(G, 4, 6, 86, 60);                       // one big window on the left, plain wall on the right
+  G.px(0, FLOOR - 2, 160, 2, C_OWALL2);              // skirting
+  G.px(0, FLOOR, 160, 20, C_CARPET);                 // same floor height as every scene
+  for (int x = 0; x < 160; x += 6) G.px(x + ((x / 6) % 2) * 3, FLOOR + 5, 2, 1, C_CARPET2);
+  for (int x = 3; x < 160; x += 6) G.px(x, FLOOR + 13, 2, 1, C_CARPET2);
+}
+
+// pink neon "Amplify" on the right wall, above the desk. Hand-drawn pixel letters (same on robot and
+// preview): row 0 ascender, 1-5 x-height, 6-7 descender. Each letter pixel = 3x3 screen px; the bright
+// core runs continuously through connected pixels like a bent glass tube.
+static const char* NEON_GLYPHS[7][8] = {
+    {".XX.", "X..X", "X..X", "XXXX", "X..X", "X..X", "....", "...."},        // A
+    {".....", "XXXX.", "X.X.X", "X.X.X", "X.X.X", "X.X.X", ".....", "....."},  // m
+    {"....", "XXX.", "X..X", "X..X", "X..X", "XXX.", "X...", "X..."},        // p
+    {"X", "X", "X", "X", "X", "X", ".", "."},                                // l
+    {"X", ".", "X", "X", "X", "X", ".", "."},                                // i
+    {".XX", "X..", "XX.", "X..", "X..", "X..", "...", "..."},                // f
+    {"....", "X..X", "X..X", "X..X", "X..X", ".XXX", "...X", "XXX."},        // y
+};
+static void neonSign(Grid& G, uint32_t t) {
+  Gfx& g = G.g;
+  const int P = 3, X0 = 210, Y0 = 22;
+  // the tube path: every lit cell, letter by letter, column by column (snaking down/up), so a light
+  // pulse can travel through the letters from A to y
+  static int16_t cx_[160], cy_[160];
+  static int N = 0;
+  if (!N) {
+    int x = X0, snake = 0;
+    for (int k = 0; k < 7; k++) {
+      int w = 0;
+      while (NEON_GLYPHS[k][0][w]) w++;
+      for (int c = 0; c < w; c++, snake ^= 1)
+        for (int i = 0; i < 8; i++) {
+          const int r = snake ? 7 - i : i;
+          if (NEON_GLYPHS[k][r][c] == 'X') { cx_[N] = (int16_t)(x + c * P); cy_[N] = (int16_t)(Y0 + r * P); N++; }
+        }
+      x += (w + 1) * P;
+    }
+  }
+  const int head = (int)((t / 28) % (uint32_t)(N + 20));   // pulse runs through, short rest, again
+  for (int pass = 0; pass < 3; pass++)                    // 0 glow, 1 tube, 2 bright core
+    for (int i = 0; i < N; i++) {
+      const int qx = cx_[i], qy = cy_[i], d = head - i;     // d: how far behind the pulse head
+      const bool hot = d >= 0 && d < 3, warm = d >= 3 && d < 9;
+      if (pass == 0) g.fillRect(qx - 2, qy - 2, P + 4, P + 4, C_NEONGLOW);
+      else if (pass == 1) g.fillRect(qx, qy, P, P, hot ? C_LILAC : (warm ? C_LILAC2 : C_NEON));  // light purple pulse
+      else if (!hot) g.fillRect(qx + 1, qy + 1, 1, 1, C_NEONHI);
+    }
+  // keep the tube looking continuous: core lines between neighbouring cells of the same letter
+  int x = X0;
+  for (int k = 0; k < 7; k++) {
+    int w = 0;
+    while (NEON_GLYPHS[k][0][w]) w++;
+    for (int r = 0; r < 8; r++)
+      for (int c = 0; c < w; c++) {
+        if (NEON_GLYPHS[k][r][c] != 'X') continue;
+        const int qx = x + c * P, qy = Y0 + r * P;
+        if (c + 1 < w && NEON_GLYPHS[k][r][c + 1] == 'X') g.fillRect(qx + 2, qy + 1, P - 1, 1, C_NEONHI);
+        if (r + 1 < 8 && NEON_GLYPHS[k][r + 1][c] == 'X') g.fillRect(qx + 1, qy + 2, 1, P - 1, C_NEONHI);
+      }
+    x += (w + 1) * P;
+  }
+}
+
+// one transcript line: kind 0 = his prompt, 1 = Claude (first line, bullet), 2 = Claude continued, 3 = old,
+// 4 = welcome box (ids 0-2 are its three rows), 5 = second line of a two-line prompt
+struct ChatLine { int kind, id, shown; };
+static int chatWidth(int kind, int id) {
+  if (kind == 0) return id == 2 ? 20 : 12 + (id * 5) % 6;       // id 2 = the two-line follow-up (line 1)
+  if (kind == 5) return 9;                                      // its second line
+  return 6 + (id * 37 + 11) % 15;
+}
+static int buildChat(uint32_t t, ChatLine* L) {
+  int n = 0;
+  auto typed = [&](int id, uint32_t a, uint32_t b) {               // a prompt he types between a and b
+    const int w = chatWidth(0, id);
+    L[n++] = {0, id, t >= b ? -1 : (int)((t - a) * w / (b - a))};
+  };
+  auto reply = [&](int base, uint32_t a, uint32_t b) {             // Claude streams 6 lines between a and b
+    const uint32_t per = (b - a) / 6, u = (t < b ? t : b) - a;
+    const int k = (int)(u / per);
+    for (int i = 0; i < 6 && i <= k; i++) {
+      const int id = base + i, w = chatWidth(1, id);
+      const int shown = (i < k || t >= b) ? -1 : (int)((u % per) * w / per);
+      L[n++] = {i == 0 ? 1 : 2, id, shown};
+    }
+  };
+  L[n++] = {4, 0, -1}; L[n++] = {4, 1, -1}; L[n++] = {4, 2, -1};    // welcome box (3 rows tall)
+  typed(1, 0, T_P1_END);
+  if (t >= B1_START) reply(10, B1_START, B1_END);
+  if (t >= T_P2_START) {                                          // two-line follow-up: line 1 then line 2
+    const uint32_t mid = T_P2_START + (T_P2_END - T_P2_START) * 2 / 3;
+    if (t < mid) { const int w = chatWidth(0, 2); L[n++] = {0, 2, (int)((t - T_P2_START) * w / (mid - T_P2_START))}; }
+    else {
+      L[n++] = {0, 2, -1};
+      const int w = chatWidth(5, 2);
+      L[n++] = {5, 2, t >= T_P2_END ? -1 : (int)((t - mid) * w / (T_P2_END - mid))};
+    }
+  }
+  if (t >= B2_START) reply(20, B2_START, B2_END);
+  if (t >= T_P3_START) typed(3, T_P3_START, T_P3_END);
+  if (t >= B3_START) reply(30, B3_START, B3_END);
+  return n;
+}
+// session welcome box: orange frame, tiny Claude sprite, welcome text. Clipped to the screen as it scrolls.
+static void welcomeBox(Grid& G, int bx, int by) {
+  const int top = M_Y + 2, bot = M_Y + M_H - 2;
+  auto P = [&](int x, int y, int w, int h, uint16_t c) {
+    const int y0 = y < top ? top : y, y1 = (y + h > bot) ? bot : y + h;
+    if (y1 > y0) G.px(x, y0, w, y1 - y0, c);
+  };
+  const int W = M_W - 4, H = 9;
+  P(bx, by, W, 1, C_CLAWD); P(bx, by + H - 1, W, 1, C_CLAWD);
+  P(bx, by, 1, H, C_CLAWD); P(bx + W - 1, by, 1, H, C_CLAWD);
+  // tiny Claude (compact 12x8 px version), centred in the box
+  const int sx = G.sx(bx + 2) + 1, sy = G.sy(by + 1) + 3, st = G.sy(top), sb = G.sy(bot);
+  auto S = [&](int x, int y, int w, int h, uint16_t c) {
+    const int y0 = y < st ? st : y, y1 = (y + h > sb) ? sb : y + h;
+    if (y1 > y0) G.g.fillRect(x, y0, w, y1 - y0, c);
+  };
+  S(sx + 1, sy, 10, 6, C_CLAWD);
+  S(sx, sy + 3, 1, 2, C_CLAWD); S(sx + 11, sy + 3, 1, 2, C_CLAWD);
+  S(sx + 3, sy + 1, 1, 2, C_EYE); S(sx + 8, sy + 1, 1, 2, C_EYE);
+  S(sx + 2, sy + 6, 1, 2, C_CLAWD); S(sx + 4, sy + 6, 1, 2, C_CLAWD);
+  S(sx + 7, sy + 6, 1, 2, C_CLAWD); S(sx + 9, sy + 6, 1, 2, C_CLAWD);
+  P(bx + 10, by + 3, 12, 1, C_TEXT);                             // "Welcome to Claude Code"
+  P(bx + 10, by + 5, 9, 1, C_MUSDIM);
+}
+
+static void chat(Grid& G, uint32_t t) {
+  ChatLine L[40];  // worst case: 3 welcome + 4 prompt lines + 3 replies x 6 = 25
+  const int n = buildChat(t, L), rows = 6, first = n > rows ? n - rows : 0;
+  const int x = MA_X + 3;
+  for (int i = first; i < n; i++) {
+    const ChatLine& c = L[i];
+    const int y = M_Y + 3 + 3 * (i - first), w = chatWidth(c.kind, c.id);
+    const int ww = c.shown < 0 ? w : clampi(c.shown, 0, w);
+    if (c.kind == 0 || c.kind == 5) {                            // his prompt: ">" + light text on a bar
+      G.px(x - 1, y - 1, M_W - 4, 3, C_PROMPTBG);
+      if (c.kind == 0) G.px(x, y, 1, 1, C_K4);
+      G.px(x + 2, y, ww, 1, C_TEXT);
+      if (c.shown >= 0 && (t / 250) % 2) G.px(x + 2 + ww, y - 1, 1, 3, C_TEXT);  // cursor while typing
+    } else if (c.kind == 4) {
+      if (c.id == 0 || i == first) welcomeBox(G, x - 1, y - 1 - 3 * c.id);
+    } else if (c.kind == 3) {
+      G.px(x + 2, y, w, 1, C_MUSDIM);
+    } else {                                                     // Claude: orange bullet + reply text
+      if (c.kind == 1) G.px(x, y, 1, 1, C_CLAWD);
+      const int k = ww < 4 ? ww : 4;
+      G.px(x + 2, y, k, 1, (c.id % 3 == 1) ? C_K3 : C_K4);
+      if (ww > 5) G.px(x + 7, y, ww - 5, 1, (c.id % 4 == 2) ? C_K2 : C_K4);
+    }
+  }
+}
+
+// glass standing desk, monitor arm + dual monitors (A: code + Claude Code panel, B: music list), MacBook
+static void desk(Grid& G, uint32_t t, bool enterFlash) {
+  // yellow desk (side-on: front leg + back leg), cabinet and his backpack underneath
+  G.px(DESK_X0 + 1, DESK_Y + 3, 3, FLOOR - DESK_Y - 3, C_DESKLEG);   // black legs
+  G.px(DESK_X1 - 4, DESK_Y + 3, 3, FLOOR - DESK_Y - 3, C_DESKLEG);
+  const int cabTop = DESK_Y + 5;                                 // drawer cabinet, almost up to the desk
+  G.box(64, cabTop, 18, FLOOR - cabTop, C_CAB);
+  for (int r = 1; r < 3; r++) G.px(65, cabTop + r * (FLOOR - cabTop) / 3, 16, 1, C_CAB2);
+  for (int r = 0; r < 3; r++) G.px(64, cabTop + 2 + r * (FLOOR - cabTop) / 3, 1, 2, C_LEG);
+  G.blob(75, FLOOR - 12, 13, 12, C_PACK, C_OUT);                // backpack on the floor, leaning on the cabinet
+  G.px(77, FLOOR - 7, 9, 4, C_PACK2);
+  G.px(79, FLOOR - 13, 4, 1, C_OUT);
+  G.px(DESK_X0, DESK_Y, DESK_X1 - DESK_X0, 3, C_DESKY);
+  G.px(DESK_X0, DESK_Y + 2, DESK_X1 - DESK_X0, 1, C_DESKY2);
+  // glass monitor stand
+  G.px(RISER_X0, RISER_Y, RISER_X1 - RISER_X0, 2, C_GLASSTOP);
+  G.px(RISER_X0, RISER_Y, RISER_X1 - RISER_X0, 1, C_GLASSHI);
+  G.px(RISER_X0, RISER_Y + 2, 2, DESK_Y - RISER_Y - 2, C_GLASSED);
+  G.px(RISER_X1 - 2, RISER_Y + 2, 2, DESK_Y - RISER_Y - 2, C_GLASSED);
+  // short monitor arm clamped to the stand, both screens on it
+  G.px(103, RISER_Y - 3, 4, 3, C_LEG);
+  G.px(104, M_Y + 8, 2, RISER_Y - 3 - (M_Y + 8), C_LEG);
+  G.px(MB_X + M_W - 2, M_Y + 9, MA_X - (MB_X + M_W) + 4, 2, C_LEG);
+
+  // right monitor: Claude Code chat. His prompts (with ">"), Claude's replies (orange bullet), scrolling.
+  G.box(MA_X, M_Y, M_W, M_H, C_MON); G.px(MA_X + 2, M_Y + 2, M_W - 4, M_H - 4, C_SCR);
+  chat(G, t);
+
+  // left monitor: music app (no logo) - sidebar, track list with one playing, progress bar
+  G.box(MB_X, M_Y, M_W, M_H, C_MON); G.px(MB_X + 2, M_Y + 2, M_W - 4, M_H - 4, C_MUSBG);
+  G.px(MB_X + 2, M_Y + 2, 5, M_H - 4, C_MUSSIDE);
+  for (int r = 0; r < 4; r++) G.px(MB_X + 3, M_Y + 4 + 3 * r, 3, 1, C_MUSDIM);
+  static const uint16_t art[] = {RGB(220, 90, 120), RGB(90, 140, 230), RGB(240, 190, 70), RGB(120, 200, 170)};
+  for (int r = 0; r < 4; r++) {
+    const int y = M_Y + 3 + 3 * r;
+    if (r == 1) G.px(MB_X + 8, y - 1, M_W - 11, 3, C_MUSROW);
+    G.px(MB_X + 9, y, 2, 1, art[r]);
+    G.px(MB_X + 12, y, 6 + (r * 5) % 7, 1, r == 1 ? C_MUSGRN : C_MUSTXT);
+    G.px(MB_X + 22, y, 3, 1, C_MUSDIM);
+  }
+  const int pw = M_W - 12, pf = pw * 2 / 5;           // paused: bar stays still
+  G.px(MB_X + 8, M_Y + M_H - 5, pw, 1, C_MUSDIM);
+  G.px(MB_X + 8, M_Y + M_H - 5, pf, 1, C_MUSGRN);
+  G.px(MB_X + 8 + pf, M_Y + M_H - 6, 1, 3, C_TEXT);
+
+  // MacBook in side view, lid open facing him
+  G.px(62, DESK_Y - 2, 16, 2, C_MAC); G.px(62, DESK_Y - 1, 16, 1, C_MAC2);
+  G.px(77, DESK_Y - 14, 2, 13, C_MAC); G.px(78, DESK_Y - 15, 2, 2, C_MAC);
+  G.px(77, DESK_Y - 14, 1, 13, C_MAC2);
+  if (enterFlash) { G.px(66, DESK_Y - 3, 3, 1, C_TEXT); G.px(65, DESK_Y - 6, 1, 1, C_LED); G.px(69, DESK_Y - 6, 1, 1, C_LED); }
+}
+
+static void chair(Grid& G) {
+  G.px(CX - 10, SEAT - 13, 4, 15, C_CHAIR);
+  G.px(CX - 8, SEAT, 15, 3, C_CHAIR);
+  G.px(CX - 1, SEAT + 3, 2, FLOOR - SEAT - 6, C_CHAIR);
+  G.px(CX - 8, FLOOR - 4, 16, 1, C_CHAIR);
+  G.px(CX - 9, FLOOR - 3, 3, 3, C_OUT); G.px(CX + 6, FLOOR - 3, 3, 3, C_OUT);
+}
+
+// arms: 0 typing, 1 Enter raised, 2 Enter down, 3 phone, 4 rest
+static void me(Grid& G, int arms, uint32_t t) {
+  const int cx = CX + ((arms == 3) ? -1 : 0);
+  // one leg (side-on): thigh forward, shin down, white shoe with a blue dot
+  G.box(CX - 3, SEAT - 5, 13, 5, C_PANTS);
+  G.box(CX + 5, SEAT - 1, 5, FLOOR - 2 - SEAT + 1, C_PANTS);
+  G.box(CX + 4, FLOOR - 3, 8, 3, C_SHOE);
+  G.g.fillRect(G.sx(CX + 8), G.sy(FLOOR - 2), 2, 2, C_SHOE2);
+  // light yellow tee
+  const int shirtTop = SEAT - 15, headTop = shirtTop - 12;
+  G.box(cx - 5, shirtTop, 10, 12, C_SHIRTY);
+  G.px(cx - 4, shirtTop + 9, 8, 2, C_SHIRTY2);
+  bus::sideHead(G, cx, headTop, +1, arms != 4 && arms != 1);
+  // arm: short sleeve, upper arm, forearm to the MacBook keyboard
+  G.box(cx - 1, shirtTop + 2, 5, 4, C_SHIRTY);
+  if (arms == 3) {                                         // folded up holding the phone (Canyon)
+    G.box(cx + 3, shirtTop + 4, 5, 3, C_BODY);             // upper arm
+    G.box(cx + 5, shirtTop, 3, 7, C_BODY);                 // forearm up
+    canyonPhone(G, cx + 9, shirtTop - 6, 4, 8);            // phone, held out in front of his face
+    G.px(cx + 10, shirtTop - 5 + (int)((t / 140) % 5), 2, 1, C_TEXT);  // scrolling feed
+    G.box(cx + 6, shirtTop - 2, 4, 4, C_BODY);             // hand gripping the side of the phone
+  } else {
+    G.box(cx + 3, shirtTop + 4, 6, 3, C_BODY);             // upper arm to the elbow
+    if (arms == 1) {                                       // hand up, about to smash Enter
+      G.box(cx + 8, DESK_Y - 11, 3, 8, C_BODY);
+      G.box(cx + 9, DESK_Y - 12, 4, 3, C_BODY);
+    } else {
+      const int hy = DESK_Y - 5 + (arms == 0 ? (int)((t / 110) % 2) : 1);
+      G.box(cx + 8, hy, 8, 3, C_BODY);                     // forearm + hand on the keys
+    }
+  }
+}
+
+// Claude crab, matching the reference sprite cell for cell (1 cell = 1 grid px): 12x8 body, 2x2 arms,
+// 1x2 eyes, four 1x2 legs in two pairs. Bottom-centre at (x, y). look = eyes up-right at the code screen.
+static void clawd(Grid& G, int x, int y, int dir, int step, bool look) {
+  G.px(x - 6, y - 10, 12, 8, C_CLAWD);                     // body
+  G.px(x - 8, y - 6, 2, 2, C_CLAWD); G.px(x + 6, y - 6, 2, 2, C_CLAWD);   // arms
+  const int e = look ? +1 : dir, ey = look ? y - 9 : y - 8;  // looking: up and right, at the Claude screen
+  G.px(x - 4 + e, ey, 1, 2, C_EYE); G.px(x + 3 + e, ey, 1, 2, C_EYE);   // eyes
+  const int lx[] = {-5, -3, 2, 4};
+  for (int i = 0; i < 4; i++) G.px(x + lx[i], y - 2, 1, ((i + step) % 2) ? 1 : 2, C_CLAWD);
+}
+}  // namespace office
+
+static bool sceneOffice(Gfx& g, uint32_t t) {
+  using namespace office;
+  Grid G(g, 2);
+  room(G);
+  neonSign(G, t);
+  chair(G);
+
+  const bool flash = (t >= T_ENTER1 && t < T_ENTER1 + 300) || (t >= T_ENTER2 && t < T_ENTER2 + 300) ||
+                     (t >= T_ENTER3 && t < T_ENTER3 + 300);
+  desk(G, t, flash);
+
+  // 0 typing, 1 hand up for Enter, 2 Enter down, 3 phone, 4 rest
+  int arms = 0;
+  if (t < T_P1_END) arms = 0;
+  else if (t < T_ENTER1) arms = 1;
+  else if (t < T_ENTER1 + 500) arms = 2;
+  else if (t < B1_END + 200) arms = 3;
+  else if (t < T_P2_START) arms = 4;
+  else if (t < T_P2_END) arms = 0;
+  else if (t < T_ENTER2) arms = 1;
+  else if (t < T_ENTER2 + 500) arms = 2;
+  else if (t < B2_END + 200) arms = 3;
+  else if (t < T_P3_START) arms = 4;
+  else if (t < T_P3_END) arms = 0;
+  else if (t < T_ENTER3) arms = 1;
+  else if (t < T_ENTER3 + 500) arms = 2;
+  else if (t < B3_END + 200) arms = 3;
+  else arms = 4;
+  me(G, arms, t);
+
+  // Claude lives on the desk: runs while its screen is moving, stops and looks up at it when it pauses
+  const int X0 = 91, X1 = 103, span = X1 - X0;
+  const uint32_t w = workMs(t);
+  const int lap = (int)(w / 30) % (2 * span);             // back and forth along the desk
+  const int x = lap < span ? X0 + lap : X1 - (lap - span);
+  const bool run = working(t);
+  office::clawd(G, x, RISER_Y, lap < span ? +1 : -1, run ? (int)((t / 90) % 2) : 0, !run);
+  return t >= OFFICE_MS;
+}
+
+// =================================================================== LUNCH at SIG-CAFE (160x120 grid, 2 px)
+// He walks in, orders xoi from the girl at the counter, carries the bowl out to the steel tables and eats. 20 s.
+namespace lunch {
+// lunch outfit: light khaki trousers, light blue shirt with rolled-up sleeves, no headphones
+static constexpr uint16_t C_TROUSER = C_KHAKI, C_TROUSER2 = C_KHAKI2,  // light khaki, same as the bus outfit
+    C_TEEG = RGB(166, 206, 240), C_TEEG2 = RGB(138, 180, 222), C_CUFF = RGB(206, 230, 252), C_CAFEWALL = RGB(240, 226, 200), C_CAFEWALL2 = RGB(226, 208, 178),
+    C_CAFEFLOOR = RGB(176, 140, 104), C_CAFEFLOOR2 = RGB(156, 120, 88), C_FASCIA = RGB(34, 96, 64), C_FASCIA2 = RGB(24, 70, 46),
+    C_SIGNCREAM = RGB(250, 240, 210), C_COUNTER = RGB(150, 100, 64), C_COUNTER2 = RGB(120, 78, 48),
+    C_MENU = RGB(40, 44, 40), C_STEELP = RGB(200, 206, 214), C_STEELP2 = RGB(150, 156, 166),
+    C_BOWL = RGB(206, 160, 112), C_BOWLRIM = RGB(232, 196, 150), C_BOWL2 = RGB(176, 132, 90),
+    C_CHALK = RGB(40, 104, 66), C_CHALK2 = RGB(28, 80, 50), C_WOOD = RGB(160, 110, 66),
+    C_RICE = RGB(250, 246, 226), C_VEG = RGB(90, 176, 70), C_ONION = RGB(214, 160, 70), C_PORK = RGB(138, 78, 48),
+    C_YOLK = RGB(250, 196, 50), C_FLOSS = RGB(204, 156, 104),
+    C_GIRLTOP = RGB(250, 214, 226), C_HAIRTIE = RGB(230, 70, 110), C_APRON = RGB(40, 110, 72), C_GIRLHAIR = RGB(70, 44, 34),
+    C_STEAM = RGB(236, 240, 244), C_LAMP = RGB(250, 220, 140);
+
+static const int FLOOR = 100, CAFE_R = 56, COUNTER_Y = 76, TABLE_Y = 78, SEAT = 86;
+static const int ORDER_X = 46, MY_SEAT_X = 89;  // where he stands to order; where he sits
+static const uint32_t LUNCH_MS = 20000, T_DOOR = 3200, T_COUNTER = 4200, T_ORDER = 4400, T_OK = 5600,
+                      T_PREP = 6400, T_SCOOP = 6900, T_BACK = 7500, T_ONCOUNTER = 8000, T_TAKE = 8500,
+                      T_OUT = 8700, T_SIT = 11300, T_DOWN = 11700, T_EAT = 12000, T_DONE = 19000;
+
+// "SIG-CAFE" in hand-drawn block capitals (same pixels on robot and preview), 3 px per letter pixel
+static const char* SIGN_GLYPHS[8][5] = {
+    {"XXXX", "X...", "XXXX", "...X", "XXXX"}, {"XXX", ".X.", ".X.", ".X.", "XXX"},
+    {"XXXX", "X...", "X.XX", "X..X", "XXXX"}, {"...", "...", "XXX", "...", "..."},
+    {"XXXX", "X...", "X...", "X...", "XXXX"}, {".XX.", "X..X", "XXXX", "X..X", "X..X"},
+    {"XXXX", "X...", "XXX.", "X...", "X..."}, {"XXXX", "X...", "XXX.", "X...", "XXXX"}};
+static void cafeSign(Grid& G) {
+  Gfx& g = G.g;
+  G.px(0, 12, CAFE_R + 6, 18, C_FASCIA2);
+  G.px(0, 13, CAFE_R + 6, 16, C_FASCIA);
+  int total = 0;
+  for (int k = 0; k < 8; k++) { int w = 0; while (SIGN_GLYPHS[k][0][w]) w++; total += (w + 1) * 3; }
+  int x = G.sx((CAFE_R + 6) / 2) - (total - 3) / 2;
+  const int y = G.sy(21) - 7;
+  for (int k = 0; k < 8; k++) {
+    int w = 0;
+    while (SIGN_GLYPHS[k][0][w]) w++;
+    for (int r = 0; r < 5; r++)
+      for (int c = 0; c < w; c++)
+        if (SIGN_GLYPHS[k][r][c] == 'X') { g.fillRect(x + c * 3 + 1, y + r * 3 + 1, 3, 3, C_FASCIA2); g.fillRect(x + c * 3, y + r * 3, 3, 3, C_SIGNCREAM); }
+    x += (w + 1) * 3;
+  }
+}
+
+// light brown bowl (contents not shown), top-left at (x, y): 7 wide, 4 tall
+static void bowl(Grid& G, int x, int y) {
+  G.px(x - 1, y, 9, 1, C_OUT);
+  G.px(x, y, 7, 1, C_BOWLRIM);
+  G.px(x - 1, y + 1, 1, 1, C_OUT); G.px(x + 7, y + 1, 1, 1, C_OUT);
+  G.px(x, y + 1, 7, 1, C_BOWL);
+  G.px(x, y + 2, 1, 1, C_OUT); G.px(x + 6, y + 2, 1, 1, C_OUT);
+  G.px(x + 1, y + 2, 5, 1, C_BOWL2);
+  G.px(x + 1, y + 3, 5, 1, C_OUT);
+}
+
+static void bubble(Grid& G, int x, int y, int w, int h, bool tailLeft) {
+  G.blob(x, y, w, h, C_TEXT, C_OUT);
+  const int tx = tailLeft ? x + 2 : x + w - 4;
+  G.px(tx, y + h - 1, 2, 2, C_TEXT); G.px(tx + (tailLeft ? -1 : 2), y + h + 1, 1, 1, C_OUT);
+  G.px(tx, y + h + 1, 2, 1, C_OUT);
+}
+
+// green A-frame chalk board by the door: "XOI", a xoi picture with its toppings, chalk lines
+static void aBoard(Grid& G) {
+  Gfx& g = G.g;
+  const int bx = 66, top = 76, H = 22;
+  for (int r = 0; r < H; r++) {                         // slightly wider at the bottom, like an A-frame
+    const int inset = (H - r) / 6;
+    G.px(bx + inset, top + r, 15 - 2 * inset, 1, C_WOOD);
+    if (r > 0 && r < H - 1) G.px(bx + inset + 1, top + r, 13 - 2 * inset, 1, C_CHALK);
+  }
+  G.px(bx, top + H, 1, 2, C_WOOD); G.px(bx + 14, top + H, 1, 2, C_WOOD);
+  const int cx = G.sx(bx) + 15, ty = G.sy(top) + 4;
+  g.text("XOI", cx - 8, ty, C_TEXT, F_SMALL);
+  // the xoi picture (screen px): bowl, rice dome, toppings
+  const int py = ty + 14;
+  g.fillRect(cx - 7, py + 4, 14, 3, C_BOWL); g.fillRect(cx - 5, py + 7, 10, 2, C_BOWL2);
+  g.fillRect(cx - 7, py + 4, 14, 1, C_BOWLRIM);
+  g.fillRect(cx - 6, py, 12, 4, C_RICE); g.fillRect(cx - 4, py - 1, 8, 1, C_RICE);
+  g.fillRect(cx - 5, py + 1, 2, 1, C_VEG); g.fillRect(cx + 3, py, 2, 1, C_VEG);          // veggie
+  g.fillRect(cx - 2, py - 1, 1, 1, C_ONION); g.fillRect(cx + 1, py + 2, 1, 1, C_ONION);
+  g.fillRect(cx + 4, py + 2, 1, 1, C_ONION);                                             // fried onion
+  g.fillRect(cx - 3, py + 2, 2, 2, C_PORK); g.fillRect(cx + 2, py + 1, 2, 1, C_PORK);    // braised pork
+  g.fillRect(cx - 1, py, 3, 2, C_RICE); g.fillRect(cx, py, 1, 1, C_YOLK);               // egg
+  g.fillRect(cx - 6, py + 3, 3, 1, C_FLOSS); g.fillRect(cx + 4, py + 3, 2, 1, C_FLOSS);  // pork floss
+  // chalk "deal" text lines
+  g.fillRect(cx - 9, py + 13, 18, 1, C_TEXT);
+  g.fillRect(cx - 7, py + 17, 14, 1, C_SIGNCREAM);
+  g.fillRect(cx - 5, py + 21, 10, 1, C_TEXT);
+}
+
+static void steelChair(Grid& G, int x, bool faceRight) {  // x = seat left edge, seat 9 wide
+  const int bk = faceRight ? x - 2 : x + 8;
+  G.box(bk, SEAT - 13, 3, 15, C_STEELP);                 // backrest
+  G.px(bk + 1, SEAT - 10, 1, 1, C_STEELP2); G.px(bk + 1, SEAT - 6, 1, 1, C_STEELP2);
+  G.px(x + 1, SEAT + 2, 2, FLOOR - SEAT - 2, C_OUT);       // legs
+  G.px(x + 6, SEAT + 2, 2, FLOOR - SEAT - 2, C_OUT);
+  G.px(x + 1, SEAT + 2, 1, FLOOR - SEAT - 3, C_STEELP2);
+  G.px(x + 6, SEAT + 2, 1, FLOOR - SEAT - 3, C_STEELP2);
+  G.box(x, SEAT, 9, 3, C_STEELP);                          // seat
+}
+static void steelTable(Grid& G, int x) {                 // top 13 wide
+  G.box(x + 5, TABLE_Y + 2, 3, FLOOR - TABLE_Y - 4, C_STEELP2);
+  G.box(x + 2, FLOOR - 3, 9, 3, C_STEELP);
+  G.box(x, TABLE_Y, 13, 3, C_STEELP);
+  G.px(x + 1, TABLE_Y + 1, 11, 1, C_TEXT);
+}
+
+static void scenery(Grid& G, uint32_t t) {
+  // street outside (right)
+  G.px(CAFE_R, 0, 160 - CAFE_R, 30, C_SKY2);
+  G.px(CAFE_R, 30, 160 - CAFE_R, 32, C_SKY);
+  const int bx[] = {64, 80, 92, 110, 124, 140, 152}, bw[] = {14, 10, 16, 12, 14, 10, 10}, bh[] = {26, 36, 20, 30, 24, 34, 18};
+  for (int i = 0; i < 7; i++) {
+    G.px(bx[i], 62 - bh[i], bw[i], bh[i], (i % 2) ? C_CITY2 : C_CITY);
+    for (int wy = 62 - bh[i] + 3; wy < 59; wy += 5)
+      for (int wx = bx[i] + 2; wx < bx[i] + bw[i] - 2; wx += 4) G.px(wx, wy, 2, 2, C_CITYWIN);
+  }
+  G.px(CAFE_R, 62, 160 - CAFE_R, 18, C_ROAD);
+  for (int x = CAFE_R + 4; x < 160; x += 16) G.px(x, 70, 8, 1, C_LANE);
+  G.px(CAFE_R, 80, 160 - CAFE_R, 2, C_KERB);
+  G.px(CAFE_R, 82, 160 - CAFE_R, 18, C_PATH);
+  G.px(CAFE_R, FLOOR, 160 - CAFE_R, 20, C_PATH);         // floor strip starts at screen row 200 like every scene
+  for (int x = CAFE_R; x < 160; x += 12) G.px(x, FLOOR, 1, 20, C_PATH2);
+  G.px(CAFE_R, FLOOR + 6, 160 - CAFE_R, 1, C_PATH2);
+  // cafe: building above, green sign, cut-away interior
+  G.px(0, 0, CAFE_R + 6, 12, C_CAFEWALL2);
+  for (int x = 4; x < CAFE_R; x += 12) G.px(x, 3, 6, 6, C_GLASS2);
+  cafeSign(G);
+  G.px(0, 30, CAFE_R, FLOOR - 30, C_CAFEWALL);
+  G.px(0, 30, CAFE_R, 2, C_CAFEWALL2);
+  G.px(0, FLOOR, CAFE_R, 20, C_CAFEFLOOR);
+  for (int x = 0; x < CAFE_R; x += 8) G.px(x, FLOOR, 1, 20, C_CAFEFLOOR2);
+  G.px(0, FLOOR + 8, CAFE_R, 1, C_CAFEFLOOR2);
+  // menu board + pendant lamps
+  G.box(26, 36, 24, 13, C_MENU);
+  for (int r = 0; r < 3; r++) { G.px(29, 39 + 3 * r, 8 + (r * 3) % 5, 1, C_SIGNCREAM); G.px(42, 39 + 3 * r, 4, 1, C_YOLK); }
+  const int lamps[] = {14, 40};
+  for (int lx : lamps) { G.px(lx, 32, 1, 6, C_OUT); G.px(lx - 3, 38, 7, 2, C_FASCIA); G.px(lx - 1, 40, 3, 1, C_LAMP); }
+  // back bench with the rice steamer, a little steam
+  G.px(0, 70, 12, FLOOR - 70, C_COUNTER2);
+  G.box(2, 60, 9, 10, C_STEELP);
+  G.px(1, 59, 11, 2, C_STEELP2);
+  const int s = (int)((t / 300) % 3);
+  G.px(4 + s, 55 - s, 2, 2, C_STEAM); G.px(7 - s, 52 - s, 2, 2, C_STEAM);
+  // side wall with the door (open glass door)
+  G.px(CAFE_R, 30, 6, 30, C_CAFEWALL2);
+  G.px(CAFE_R, 30, 1, FLOOR - 30, C_OUT);
+  G.px(CAFE_R + 6, 60, 2, FLOOR - 60, C_OUT);
+  G.px(CAFE_R + 6, 61, 2, FLOOR - 62, C_SHELTER);
+}
+
+static void counter(Grid& G) {
+  G.px(4, COUNTER_Y, 36, 2, C_COUNTER2);
+  G.px(6, COUNTER_Y + 2, 32, FLOOR - COUNTER_Y - 2, C_COUNTER);
+  for (int x = 10; x < 38; x += 7) G.px(x, COUNTER_Y + 4, 1, FLOOR - COUNTER_Y - 6, C_COUNTER2);
+  G.box(8, COUNTER_Y - 6, 7, 6, C_PHONE);                  // till
+  G.px(9, COUNTER_Y - 5, 5, 2, C_GREEN);
+}
+
+// the girl behind the counter (lower half hidden by the counter)
+static void girl(Grid& G, int cx, int dir, bool holdingBowl, bool scoop, uint32_t t) {
+  auto FX = [&](int dx, int w) { return dir > 0 ? cx + dx : cx - dx - w; };
+  const int top = 64, headTop = 52;
+  G.box(FX(-5, 10), top, 10, 16, C_GIRLTOP);
+  G.px(FX(1, 4), top + 2, 4, 14, C_APRON);
+  G.box(FX(-8, 16), headTop, 16, 13, C_BODY);
+  // hair pulled back into a tied ponytail
+  G.px(FX(-7, 14), headTop + 1, 14, 3, C_GIRLHAIR);
+  G.px(FX(-8, 5), headTop + 1, 5, 6, C_GIRLHAIR);
+  G.px(FX(-10, 2), headTop + 3, 2, 3, C_HAIRTIE);          // hair tie
+  G.px(FX(-13, 4), headTop + 3, 4, 4, C_GIRLHAIR);         // tail: hangs from the tie, tapering
+  G.px(FX(-13, 3), headTop + 7, 3, 4, C_GIRLHAIR);
+  G.px(FX(-12, 2), headTop + 11, 2, 3, C_GIRLHAIR);
+  G.px(FX(4, 2), headTop + 6, 2, 2, C_EYE);
+  G.px(FX(2, 2), headTop + 9, 2, 1, C_BLUSH);
+  G.px(FX(5, 2), headTop + 10, 2, 1, C_EYE);
+  if (holdingBowl) {
+    G.box(FX(1, 7), top + 5, 7, 3, C_BODY);
+    bowl(G, FX(6, 7), top + 1);
+  } else if (scoop) {
+    const int up = (int)((t / 200) % 2);
+    G.box(FX(1, 7), top + 3 - up * 2, 7, 3, C_BODY);
+  } else {
+    G.box(FX(-2, 4), top + 2, 4, 9, C_GIRLTOP);
+  }
+}
+
+// him walking side-on in the office outfit; bowl = carrying the xoi in front of him
+static void walker(Grid& G, int cx, int dir, int pose, bool carry) {
+  auto FX = [&](int dx, int w) { return dir > 0 ? cx + dx : cx - dx - w; };
+  const int feet = FLOOR, shirtTop = feet - 22, hips = shirtTop + 9, headTop = shirtTop - 12;
+  const bool walking = pose == 1 || pose == 2;
+  int front = -2, back = -2;
+  if (pose == 1) { front = 1; back = -5; }
+  if (pose == 2) { front = -4; back = 0; }
+  if (walking) {
+    G.box(FX(back, 4), hips, 4, feet - 2 - hips, C_TROUSER2);
+    G.box(FX(back - 1, 6), feet - 3, 6, 3, C_SHOE);
+  }
+  G.box(FX(front, 4), hips, 4, feet - 2 - hips, C_TROUSER);
+  G.box(FX(front - 1, 6), feet - 3, 6, 3, C_SHOE);
+  G.g.fillRect(G.sx(FX(front + 2, 1)), G.sy(feet - 2), 2, 2, C_SHOE2);
+  G.box(FX(-5, 10), shirtTop, 10, 10, C_TEEG);
+  G.px(FX(-4, 8), shirtTop + 7, 8, 2, C_TEEG2);
+  bus::sideHead(G, cx, headTop, dir, carry, false);
+  if (carry) {
+    G.box(FX(-2, 4), shirtTop + 1, 4, 3, C_TEEG); G.px(FX(-1, 2), shirtTop + 2, 2, 1, C_CUFF);  // rolled sleeve
+    G.box(FX(1, 6), shirtTop + 4, 6, 3, C_BODY);
+    bowl(G, FX(5, 7), shirtTop + 1);
+  } else {
+    const int swing = (pose == 1) ? 1 : (pose == 2 ? -1 : 0);
+    G.box(FX(-2 + swing, 4), shirtTop + 3, 4, 6, C_BODY);                     // bare forearm
+    G.box(FX(-2 + swing, 4), shirtTop + 1, 4, 3, C_TEEG);                     // rolled-up sleeve
+    G.px(FX(-1 + swing, 2), shirtTop + 2, 2, 1, C_CUFF);
+  }
+}
+
+// him seated on the steel chair facing the table. mode 0 scoop (hand at bowl), 1 spoon at mouth,
+// 2 chewing (hand down), 3 holding the bowl over the table, 4 relaxed
+static void sitter(Grid& G, int cx, int mode, uint32_t t) {
+  G.box(cx - 3, SEAT - 5, 13, 5, C_TROUSER);
+  G.box(cx + 5, SEAT - 1, 5, FLOOR - 2 - SEAT + 1, C_TROUSER);
+  G.box(cx + 4, FLOOR - 3, 8, 3, C_SHOE);
+  G.g.fillRect(G.sx(cx + 8), G.sy(FLOOR - 2), 2, 2, C_SHOE2);
+  const int shirtTop = SEAT - 15, bob = (mode == 2) ? (int)((t / 160) % 2) : 0, headTop = shirtTop - 12 + bob;
+  G.box(cx - 5, shirtTop, 10, 12, C_TEEG);
+  G.px(cx - 4, shirtTop + 9, 8, 2, C_TEEG2);
+  bus::sideHead(G, cx, headTop, +1, mode == 0 || mode == 3, false);
+  G.box(cx - 1, shirtTop + 2, 5, 3, C_TEEG);              // rolled-up sleeve
+  G.px(cx, shirtTop + 3, 3, 1, C_CUFF);
+  if (mode == 1) {                                         // spoon up to his mouth
+    G.box(cx + 3, shirtTop + 4, 5, 3, C_BODY);
+    G.box(cx + 6, shirtTop - 2, 3, 9, C_BODY);
+    G.px(cx + 8, headTop + 9, 3, 1, C_STEELP2);
+  } else if (mode == 3) {
+    G.box(cx + 3, shirtTop + 4, 9, 3, C_BODY);
+    bowl(G, cx + 10, TABLE_Y - 6);
+  } else {
+    const int hx = mode == 0 ? cx + 11 : cx + 8;
+    G.box(cx + 3, shirtTop + 4, 6, 3, C_BODY);
+    G.box(cx + 8, TABLE_Y - 4, hx - cx - 5, 3, C_BODY);
+    if (mode == 0) G.px(hx + 2, TABLE_Y - 5, 2, 1, C_STEELP2);  // spoon in the bowl
+  }
+}
+}  // namespace lunch
+
+static bool sceneLunch(Gfx& g, uint32_t t) {
+  using namespace lunch;
+  Grid G(g, 2);
+  scenery(G, t);
+
+  // the girl: waits, then goes to the steamer, scoops, brings the bowl back
+  int gx = 24, gdir = +1;
+  bool gBowl = false, gScoop = false;
+  if (t >= T_PREP && t < T_SCOOP) { gx = lerpi(24, 14, t - T_PREP, T_SCOOP - T_PREP); gdir = -1; }
+  else if (t >= T_SCOOP && t < T_BACK) { gx = 14; gdir = -1; gScoop = true; }
+  else if (t >= T_BACK && t < T_ONCOUNTER) { gx = lerpi(14, 24, t - T_BACK, T_ONCOUNTER - T_BACK); gBowl = true; }
+  girl(G, gx, gdir, gBowl, gScoop, t);
+  counter(G);
+  if (t >= T_ONCOUNTER && t < T_TAKE) bowl(G, 33, COUNTER_Y - 4);
+
+  // outdoor furniture: two steel tables, four chairs
+  steelChair(G, MY_SEAT_X - 4, true);  steelTable(G, 97);  steelChair(G, 112, false);
+  steelChair(G, 125, true);            steelTable(G, 136); steelChair(G, 151, false);
+  aBoard(G);
+
+  // him
+  const int step = 1 + (int)((t / 160) % 2);
+  if (t < T_DOOR) {
+    walker(G, lerpi(172, CAFE_R + 3, t, T_DOOR), -1, step, false);
+  } else if (t < T_COUNTER) {
+    walker(G, lerpi(CAFE_R + 3, ORDER_X, t - T_DOOR, T_COUNTER - T_DOOR), -1, step, false);
+  } else if (t < T_TAKE) {
+    walker(G, ORDER_X, -1, 0, false);
+  } else if (t < T_OUT) {
+    walker(G, ORDER_X, -1, 0, true);                       // picks up the bowl
+  } else if (t < T_SIT) {
+    walker(G, lerpi(ORDER_X, MY_SEAT_X, t - T_OUT, T_SIT - T_OUT), +1, step, true);
+  } else {
+    int mode = 4;
+    if (t < T_DOWN) mode = 3;
+    else if (t >= T_EAT && t < T_DONE) {
+      const uint32_t c = (t - T_EAT) % 1400;
+      mode = c < 500 ? 0 : (c < 900 ? 1 : 2);
+    }
+    if (mode != 3) bowl(G, MY_SEAT_X + 11, TABLE_Y - 4);
+    sitter(G, MY_SEAT_X, mode, t);
+  }
+
+  // speech: he orders xoi, she says ok
+  if (t >= T_ORDER && t < T_OK + 200) {
+    bubble(G, ORDER_X - 7, 50, 15, 11, false);
+    bowl(G, ORDER_X - 4, 54);
+  }
+  if (t >= T_OK && t < T_PREP) {
+    bubble(G, 26, 40, 11, 10, true);
+    G.px(28, 45, 2, 2, C_GREEN); G.px(30, 47, 2, 1, C_GREEN); G.px(32, 45, 1, 2, C_GREEN); G.px(33, 43, 1, 2, C_GREEN);
+  }
+  return t >= LUNCH_MS;
+}
+
+// =================================================================== COFFEE at QUICK BROWN FOX (160x120, 2 px)
+// Coffee run with two (taller) colleagues: order, everyone tries to pay, chit-chat on the bench, pick up, back
+// to the office. 20 s.
+namespace coffee {
+static constexpr uint16_t C_QBF = RGB(126, 84, 54), C_QBF2 = RGB(100, 64, 40), C_QBFSIGN = RGB(64, 40, 26),
+    C_CREAM = RGB(246, 236, 210), C_FOX = RGB(232, 120, 44), C_AWN = RGB(196, 140, 96),
+    C_GREYHAIR = RGB(200, 200, 206), C_GREYHAIR2 = RGB(130, 130, 138), C_CLAUDETEE = RGB(244, 238, 222),
+    C_NAVY = RGB(36, 44, 78), C_NAVY2 = RGB(28, 34, 62), C_DARKPANT = RGB(60, 62, 70), C_BEIGE = RGB(214, 196, 160),
+    C_BEIGE2 = RGB(190, 172, 136), C_SHOEDK = RGB(40, 40, 44), C_TEEGREY = RGB(142, 146, 156),
+    C_TEEGREY2 = RGB(120, 124, 134), C_CUFFG = RGB(176, 180, 190), C_BLACKCOF = RGB(30, 18, 12),
+    C_CREMA = RGB(150, 98, 56), C_MOCHA = RGB(140, 88, 56), C_FOAM = RGB(240, 230, 214), C_CUPGLASS = RGB(214, 230, 238),
+    C_PLANET1 = RGB(246, 92, 170), C_PLANET2 = RGB(150, 80, 230), C_PLANET3 = RGB(80, 120, 240),
+    C_PIXGREEN = RGB(198, 228, 184), C_PIXGREEN2 = RGB(150, 178, 142),
+    C_SHOPA = RGB(240, 228, 200), C_SHOPB = RGB(40, 96, 72), C_SHOPC = RGB(140, 50, 56), C_UPPER = RGB(170, 150, 136),
+    C_UPPER2 = RGB(150, 160, 176), C_WARM = RGB(250, 214, 140), C_YOLKISH = RGB(244, 196, 70),
+    C_TRUNK = RGB(110, 76, 50), C_TRUNK2 = RGB(84, 56, 36), C_LEAF = RGB(76, 150, 76), C_LEAF2 = RGB(48, 110, 56),
+    C_LEAFHI = RGB(120, 190, 104),
+    C_SALMON = RGB(244, 150, 128), C_SALMON2 = RGB(222, 126, 106), C_SLATE = RGB(78, 84, 100), C_SLATE2 = RGB(60, 64, 78),
+    C_CROP = RGB(150, 130, 104), C_CROP2 = RGB(176, 166, 150), C_STUBBLE = RGB(196, 178, 160),
+    C_SHAVE = RGB(96, 96, 104), C_CAP = RGB(30, 30, 36),
+    C_SHORTW = RGB(246, 246, 242), C_SHORTW2 = RGB(214, 214, 208);
+
+static const int FLOOR = 100, LEDGE_Y = 80;
+enum { HAIR_ME = 0, HAIR_GREY = 1, HAIR_DARK = 2, HAIR_CROP = 3, HAIR_LONG = 4, HAIR_FRINGE = 5, HAIR_TWOBLOCK = 6,
+       HAIR_CAP = 7 };
+enum { CUP_MOCHA = 0, CUP_LONGBLACK = 1, CUP_ESPRESSO = 2 };
+struct Person {
+  int legs, torso, bodyW, hair; bool glasses; int logo, cup, phone; bool watch;  // phone 0 Canyon, 1 black, 2 light green
+  uint16_t shirt, shirt2, pants, pants2, shoe;
+  bool shorts;
+};
+// me: normal height; the colleagues are ~1.5x taller
+static const Person ME   = {13, 10, 10, HAIR_ME, true, 0, CUP_MOCHA, 0, false,
+                            C_TEEGREY, C_TEEGREY2, C_KHAKI, C_KHAKI2, C_SHOE};
+static const Person GREY = {21, 15, 12, HAIR_GREY, false, 1, CUP_LONGBLACK, 2, false,
+                            C_SALMON, C_SALMON2, C_DARKPANT, C_SHOEDK, C_SHOEDK};
+static const Person DARK = {21, 15, 12, HAIR_DARK, true, 2, CUP_ESPRESSO, 1, true,
+                            C_BEIGE, C_BEIGE2, C_SHORTW, C_SHORTW2, C_SHOEDK, true};
+
+static const uint32_t COFFEE_MS = 20000, T_ARRIVE = 3500, T_ORD1 = 3600, T_ORD2 = 4300, T_REPLY = 5000,
+                      T_PAY = 5800, T_BEEP = 6900, T_TOBENCH = 7400, T_SIT = 8200, T_CALL = 14400, T_UP = 15200, T_PICK = 16000, T_GOT = 16200,
+                      T_LEAVE = 17600;
+static const int QX[3] = {40, 54, 67};      // queue spots at the hatch: me, grey, dark (dark at the front)
+static const int BX[3] = {20, 34, 48};       // waiting under the tree: me, grey (middle), dark
+
+// "QUICK BROWN FOX", hand-drawn block capitals at 2 px per pixel
+static const char* QBF_GLYPHS[15][5] = {
+    {".XX.", "X..X", "X..X", "X.X.", ".X.X"}, {"X..X", "X..X", "X..X", "X..X", ".XX."},
+    {"XXX", ".X.", ".X.", ".X.", "XXX"},      {".XXX", "X...", "X...", "X...", ".XXX"},
+    {"X..X", "X.X.", "XX..", "X.X.", "X..X"}, {".", ".", ".", ".", "."},
+    {"XXX.", "X..X", "XXX.", "X..X", "XXX."}, {"XXX.", "X..X", "XXX.", "X.X.", "X..X"},
+    {".XX.", "X..X", "X..X", "X..X", ".XX."}, {"X...X", "X...X", "X.X.X", "X.X.X", ".X.X."},
+    {"X..X", "XX.X", "X.XX", "X..X", "X..X"}, {".", ".", ".", ".", "."},
+    {"XXXX", "X...", "XXX.", "X...", "X..."}, {".XX.", "X..X", "X..X", "X..X", ".XX."},
+    {"X..X", "X..X", ".XX.", "X..X", "X..X"}};
+static void sign(Grid& G) {
+  Gfx& g = G.g;
+  G.px(70, 20, 70, 14, C_QBFSIGN);
+  int total = 0;
+  for (int k = 0; k < 15; k++) { int w = 0; while (QBF_GLYPHS[k][0][w]) w++; total += (w + 1) * 2; }
+  int x = G.sx(105) - (total - 2) / 2;
+  const int y = G.sy(27) - 5;
+  for (int k = 0; k < 15; k++) {
+    int w = 0;
+    while (QBF_GLYPHS[k][0][w]) w++;
+    for (int r = 0; r < 5; r++)
+      for (int c = 0; c < w; c++)
+        if (QBF_GLYPHS[k][r][c] == 'X') g.fillRect(x + c * 2, y + r * 2, 2, 2, C_CREAM);
+    x += (w + 1) * 2;
+  }
+}
+
+// clear cup, bottom-left at (x, bottom). Long black tall, mocha medium with foam, espresso tiny.
+static void cup(Grid& G, int x, int bottom, int type) {
+  const int h = type == CUP_LONGBLACK ? 9 : (type == CUP_MOCHA ? 7 : 3), w = type == CUP_ESPRESSO ? 3 : 4;
+  const int top = bottom - h;
+  G.px(x - 1, top, w + 2, h + 1, C_OUT);
+  G.px(x, top, w, h, C_CUPGLASS);
+  if (type == CUP_LONGBLACK) { G.px(x, top + 2, w, h - 2, C_BLACKCOF); G.px(x, top + 2, w, 1, C_CREMA); }
+  else if (type == CUP_MOCHA) { G.px(x, top + 2, w, h - 2, C_MOCHA); G.px(x, top + 1, w, 2, C_FOAM); }
+  else { G.px(x, top + 1, w, h - 1, C_BLACKCOF); G.px(x + w, top + 1, 1, 1, C_OUT); }
+}
+
+static void scenery(Grid& G, uint32_t t) {
+  // street (left)
+  G.px(0, 0, 160, 30, C_SKY2); G.px(0, 30, 160, 32, C_SKY);
+  const int bx[] = {0, 14, 26, 44, 56, 144, 152}, bw[] = {12, 10, 16, 10, 12, 8, 8}, bh[] = {28, 36, 22, 32, 26, 18, 26};
+  for (int i = 0; i < 7; i++) {
+    G.px(bx[i], 62 - bh[i], bw[i], bh[i], (i % 2) ? C_CITY2 : C_CITY);
+    for (int wy = 62 - bh[i] + 3; wy < 59; wy += 5)
+      for (int wx = bx[i] + 2; wx < bx[i] + bw[i] - 2; wx += 4) G.px(wx, wy, 2, 2, C_CITYWIN);
+  }
+  G.px(0, 62, 160, 18, C_ROAD);
+  for (int x = 4; x < 160; x += 16) G.px(x, 70, 8, 1, C_LANE);
+  G.px(0, 80, 160, 2, C_KERB);
+  G.px(0, 82, 160, 18, C_PATH);
+  // one other restaurant next door, kept plain
+  G.px(0, 14, 70, 40, C_UPPER);
+  for (int wx = 6; wx < 66; wx += 12) for (int wy = 20; wy < 48; wy += 12) G.px(wx, wy, 5, 7, C_GLASS2);
+  G.px(0, 54, 70, 28, C_SHOPA);
+  G.px(0, 54, 70, 5, C_SHOPB);
+  G.box(8, 63, 54, 14, C_WARM);
+  G.px(9, 75, 52, 1, C_QBF2);
+  // the corner: the cross street cuts through the footpath, zebra crossing
+  G.px(146, 80, 14, 20, C_ROAD);
+  for (int y = 82; y < 99; y += 3) G.px(147, y, 13, 2, C_LANE);
+  G.px(144, 80, 2, 20, C_KERB);
+  G.px(0, FLOOR, 160, 20, C_PATH);                         // floor strip at screen row 200
+  for (int x = 0; x < 160; x += 12) G.px(x, FLOOR, 1, 20, C_PATH2);
+  G.px(0, FLOOR + 6, 160, 1, C_PATH2);
+  // Quick Brown Fox: brown shopfront on the corner
+  G.px(70, 0, 70, 82, C_QBF);
+  for (int x = 72; x < 138; x += 6) G.px(x, 36, 1, 46, C_QBF2);
+  G.px(70, 0, 70, 20, C_QBF2);
+  for (int x = 74; x < 136; x += 12) G.px(x, 5, 7, 8, C_GLASS2);
+  G.px(136, 0, 4, 82, C_QBFSIGN);                          // corner pillar
+  G.px(136, 0, 1, 82, C_QBF2);
+  sign(G);
+  // little fox above the door (door by the corner)
+  G.px(119, 44, 2, 2, C_FOX); G.px(125, 44, 2, 2, C_FOX);
+  G.px(119, 46, 8, 4, C_FOX); G.px(120, 50, 6, 2, C_FOX); G.px(122, 49, 2, 3, C_TEXT);
+  {                                                        // the fox naps; wakes when the barista calls, watches us at the hatch
+    const bool watch = (t >= 2600 && t < T_TOBENCH + 600) || (t >= T_UP && t < T_LEAVE + 700);
+    const bool awake = watch || (t >= T_CALL && t < T_UP);
+    const bool blink = awake && (t % 2400) < 140;
+    if (!awake || blink) {
+      G.px(120, 48, 2, 1, C_EYE); G.px(124, 48, 2, 1, C_EYE);
+      if (!awake) {                                           // little "z" drifting up
+        static const char* Z[5] = {"XXXXX", "...X.", "..X..", ".X...", "XXXXX"};
+        const int ph = (int)((t / 120) % 12), zx = G.sx(128) + ph / 3, zy = G.sy(45) - ph;
+        for (int r = 0; r < 5; r++) for (int c = 0; c < 5; c++) if (Z[r][c] == 'X') G.g.fillRect(zx + c, zy + r, 1, 1, C_CREAM);
+      }
+    } else {
+      const int lx = watch ? -1 : 0;                         // eyes slide left to look at us
+      G.px(121 + lx, 47, 1, 2, C_EYE); G.px(124 + lx, 47, 1, 2, C_EYE);
+    }
+  }
+  G.px(122, 51, 2, 1, C_EYE);
+  // glass door
+  G.box(116, 54, 14, 28, C_QBF2); G.px(118, 56, 10, 24, C_GLASS); G.px(119, 57, 2, 10, C_GLASS2);
+  G.px(126, 67, 1, 4, C_CREAM);
+  // takeaway hatch with awning (left side of the shop)
+  for (int x = 72; x < 98; x += 4) { G.px(x, 50, 2, 5, C_CREAM); G.px(x + 2, 50, 2, 5, C_AWN); }
+  G.box(74, 55, 22, 26, C_QBF2);
+  G.px(76, 57, 18, 23, C_INSIDE);
+  for (int r = 0; r < 3; r++) G.px(86, 59 + r * 3, 6, 1, C_QBF);
+  // traffic light + street sign on the corner
+  G.px(142, 40, 2, 60, C_POLE);
+  G.box(139, 46, 8, 14, C_OUT);
+  G.px(141, 48, 4, 4, ((t / 2500) % 2) ? C_GREEN : C_PLATE2);
+  G.px(141, 53, 4, 4, C_INSIDE);
+  G.px(140, 36, 18, 5, C_OPALG); G.px(141, 38, 16, 1, C_TEXT);    // street-name sign
+}
+
+static void barista(Grid& G) {   // in the hatch, facing left
+  const int cx = 86, headTop = 60;
+  G.box(cx - 6, 72, 12, 10, C_CREAM);
+  G.px(cx - 4, 73, 5, 8, C_QBF);                     // apron
+  G.box(cx - 8, headTop, 16, 13, C_BODY);
+  G.px(cx - 8, headTop - 1, 16, 3, C_QBF2);          // cap
+  G.px(cx - 11, headTop + 1, 4, 1, C_QBF2);           // brim
+  G.px(cx + 3, headTop + 3, 4, 6, C_HAIR);
+  G.px(cx - 5, headTop + 5, 2, 2, C_EYE);
+  G.px(cx - 6, headTop + 9, 2, 1, C_EYE);
+}
+static void ledge(Grid& G, bool beep) {
+  G.px(72, LEDGE_Y, 26, 2, C_QBF2);
+  G.box(75, LEDGE_Y - 5, 4, 5, C_READER);
+  G.px(76, LEDGE_Y - 4, 2, 2, beep ? C_GREEN : C_OPALG);
+}
+
+// tiny chest logos (screen pixels)
+static void logo(Grid& G, int x, int y, int which) {
+  Gfx& g = G.g;
+  if (which == 1) {                                        // the little Claude crab
+    g.fillRect(x + 1, y, 8, 5, C_CLAWDTEE);
+    g.fillRect(x, y + 2, 1, 2, C_CLAWDTEE); g.fillRect(x + 9, y + 2, 1, 2, C_CLAWDTEE);
+    g.fillRect(x + 3, y + 1, 1, 1, C_EYE); g.fillRect(x + 6, y + 1, 1, 1, C_EYE);
+    g.fillRect(x + 2, y + 5, 1, 2, C_CLAWDTEE); g.fillRect(x + 4, y + 5, 1, 2, C_CLAWDTEE);
+    g.fillRect(x + 5, y + 5, 1, 2, C_CLAWDTEE); g.fillRect(x + 7, y + 5, 1, 2, C_CLAWDTEE);
+  } else if (which == 3) {                                 // small white "dominoes" print
+    g.fillRect(x, y + 3, 4, 1, C_TEXT); g.fillRect(x + 4, y, 2, 4, C_TEXT); g.fillRect(x + 6, y + 1, 2, 3, C_TEXT);
+    g.fillRect(x + 4, y + 1, 1, 1, C_PLANET3); g.fillRect(x + 7, y + 2, 1, 1, C_PLATE2);
+    g.fillRect(x, y + 5, 8, 1, C_TEXT);
+  } else if (which == 2) {                                 // Creatorverse planet: gradient ball + ring
+    g.fillRect(x + 2, y, 4, 1, C_PLANET1);
+    g.fillRect(x + 1, y + 1, 6, 2, C_PLANET1); g.fillRect(x + 5, y + 1, 2, 2, C_PLANET2);
+    g.fillRect(x + 1, y + 3, 6, 2, C_PLANET2); g.fillRect(x + 4, y + 4, 3, 1, C_PLANET3);
+    g.fillRect(x + 2, y + 5, 4, 1, C_PLANET3);
+    g.fillRect(x - 1, y + 4, 3, 1, C_TEXT); g.fillRect(x + 6, y + 1, 3, 1, C_TEXT);  // ring
+    g.fillRect(x + 2, y + 3, 4, 1, C_TEXT);
+  }
+}
+
+// side-view head for each person
+static void sideHeadP(Grid& G, const Person& p, int cx, int headTop, int dir, bool down) {
+  if (p.hair == HAIR_ME) { bus::sideHead(G, cx, headTop, dir, down, false); return; }
+  auto FX = [&](int dx, int w) { return dir > 0 ? cx + dx : cx - dx - w; };
+  G.box(FX(-8, 16), headTop, 16, 14, C_BODY);
+  if (p.hair == HAIR_GREY) {                          // swept-up silver quiff
+    G.px(FX(-7, 15), headTop - 3, 15, 5, C_GREYHAIR);
+    G.px(FX(-3, 3), headTop - 2, 3, 2, C_GREYHAIR2); G.px(FX(2, 2), headTop - 3, 2, 2, C_GREYHAIR2);
+    G.px(FX(-8, 5), headTop + 1, 5, 7, C_GREYHAIR);
+    G.px(FX(-6, 2), headTop + 3, 2, 3, C_GREYHAIR2);
+  } else if (p.hair == HAIR_FRINGE) {                 // straight black fringe over the forehead
+    G.px(FX(-7, 15), headTop - 1, 15, 4, C_HAIR);
+    G.px(FX(2, 6), headTop + 2, 6, 2, C_HAIR);
+    G.px(FX(-8, 5), headTop + 1, 5, 7, C_HAIR);
+  } else if (p.hair == HAIR_TWOBLOCK) {               // two-block: volume on top, shaved sides
+    G.px(FX(-7, 16), headTop - 3, 16, 5, C_HAIR);
+    G.px(FX(3, 5), headTop + 1, 5, 2, C_HAIR);
+    G.px(FX(-8, 5), headTop + 2, 5, 5, C_SHAVE);
+  } else if (p.hair == HAIR_CAP) {                    // black cap, brim forward
+    G.px(FX(-8, 16), headTop - 2, 16, 5, C_CAP);
+    G.px(FX(7, 6), headTop + 2, 6, 1, C_CAP);
+    G.px(FX(-8, 4), headTop + 3, 4, 4, C_HAIR);
+  } else if (p.hair == HAIR_LONG) {                   // long black hair down the back
+    G.px(FX(-7, 14), headTop - 1, 14, 4, C_HAIR);
+    G.px(FX(-9, 6), headTop + 1, 6, 17, C_HAIR);
+  } else if (p.hair == HAIR_CROP) {                   // short cropped light brown-grey hair + stubble
+    G.px(FX(-7, 14), headTop - 1, 14, 3, C_CROP);
+    G.px(FX(-8, 5), headTop + 1, 5, 6, C_CROP);
+    G.px(FX(-6, 3), headTop, 3, 1, C_CROP2);
+    G.px(FX(1, 7), headTop + 10, 7, 3, C_STUBBLE);
+    G.px(FX(-3, 4), headTop + 11, 4, 2, C_STUBBLE);
+  } else {                                            // short spiky dark hair
+    G.px(FX(-7, 14), headTop, 14, 3, C_HAIR);
+    for (int i = 0; i < 5; i++) G.px(FX(-6 + i * 3, 1), headTop - 2 - (i % 2), 1, 2 + (i % 2), C_HAIR);
+    G.px(FX(-8, 4), headTop + 1, 4, 5, C_HAIR);
+  }
+  G.blob(FX(-4, 4), headTop + 6, 4, 5, C_BODY, C_OUT);   // ear
+  const int ey = headTop + 7;
+  if (p.glasses) { G.frame(FX(2, 5), ey - 2, 5, 5, C_OUT); G.px(FX(0, 2), ey - 1, 2, 1, C_OUT); }
+  G.px(FX(4, 2), ey - 1 + (down ? 2 : 1), 2, 2, C_EYE);
+  G.px(FX(5, 2), ey + 5, 2, 1, C_EYE);
+}
+
+// hold: 0 nothing, 1 phone held out to pay, 2 their coffee
+static void walker(Grid& G, const Person& p, int cx, int dir, int pose, int hold) {
+  auto FX = [&](int dx, int w) { return dir > 0 ? cx + dx : cx - dx - w; };
+  const int feet = FLOOR, hips = feet - p.legs, shirtTop = hips - p.torso + 1;
+  const int headTop = shirtTop - (p.hair == HAIR_ME ? 12 : 13);
+  const bool walking = pose == 1 || pose == 2;
+  const int lw = p.hair == HAIR_ME ? 4 : 5;
+  int front = -2, back = -2;
+  if (pose == 1) { front = 1; back = -5; }
+  if (pose == 2) { front = -4; back = 0; }
+  if (walking) {
+    G.box(FX(back, lw), hips, lw, feet - 2 - hips, p.pants2);
+    if (p.shorts) { G.box(FX(back, lw), hips + 8, lw, feet - 2 - hips - 8, C_BODY);
+                  G.px(FX(back + 1, lw - 2), hips + 6, lw - 2, 2, C_SHORTW2); }
+    G.box(FX(back - 1, lw + 2), feet - 3, lw + 2, 3, p.shoe);
+  }
+  G.box(FX(front, lw), hips, lw, feet - 2 - hips, p.pants);
+  if (p.shorts) { G.box(FX(front, lw), hips + 8, lw, feet - 2 - hips - 8, C_BODY);
+                  G.px(FX(front + 1, lw - 2), hips + 6, lw - 2, 2, C_SHORTW2); }   // white shorts, bare shins
+  G.box(FX(front - 1, lw + 2), feet - 3, lw + 2, 3, p.shoe);
+  if (p.shoe == C_SHOE) G.g.fillRect(G.sx(FX(front + 2, 1)), G.sy(feet - 2), 2, 2, C_SHOE2);
+  const int bw = p.bodyW;
+  G.box(FX(-bw / 2, bw), shirtTop, bw, p.torso, p.shirt);
+  G.px(FX(-bw / 2 + 1, bw - 2), shirtTop + p.torso - 3, bw - 2, 2, p.shirt2);
+  if (p.logo) logo(G, G.sx(FX(0, 5)), G.sy(shirtTop + 4), p.logo);   // logo on the chest, side-on
+  sideHeadP(G, p, cx, headTop, dir, hold == 2);
+  const int armL = p.torso - 4;
+  if (hold == 1) {                                         // phone held out to the reader
+    G.box(FX(-2, 4), shirtTop + 1, 4, 4, p.shirt);
+    G.box(FX(1, 8), shirtTop + 3, 8, 3, C_BODY);
+    if (p.phone == 0) canyonPhone(G, FX(8, 3), shirtTop - 1, 3, 6);
+    else if (p.phone == 2) { G.px(FX(8, 3), shirtTop - 1, 3, 6, C_PIXGREEN2); G.px(FX(9, 1), shirtTop, 1, 4, C_PIXGREEN); }
+    else G.box(FX(8, 3), shirtTop - 1, 3, 6, C_OUT);
+  } else if (hold == 2) {                                  // coffee in hand
+    G.box(FX(-2, 4), shirtTop + 1, 4, 4, p.shirt);
+    G.box(FX(1, 6), shirtTop + 5, 6, 3, C_BODY);
+    cup(G, FX(5, 4), shirtTop + 6, p.cup);
+  } else {
+    const int swing = (pose == 1) ? 1 : (pose == 2 ? -1 : 0);
+    G.box(FX(-2 + swing, 4), shirtTop + 3, 4, armL, C_BODY);
+    G.box(FX(-2 + swing, 4), shirtTop + 1, 4, 3, p.shirt);
+    if (p.hair == HAIR_ME) G.px(FX(-1 + swing, 2), shirtTop + 2, 2, 1, C_CUFFG);
+    if (p.watch) G.px(FX(-2 + swing, 4), shirtTop + armL, 4, 1, C_OUT);
+  }
+}
+
+
+// street tree on the footpath: trunk + layered canopy
+static void tree(Grid& G) {
+  G.px(10, 40, 4, 60, C_TRUNK); G.px(11, 40, 1, 60, C_TRUNK2);
+  G.px(6, 96, 12, 4, C_TRUNK2);
+  G.blob(-8, 16, 48, 18, C_LEAF, C_LEAF2);
+  G.blob(0, 8, 28, 14, C_LEAF, C_LEAF2);
+  G.blob(-10, 26, 26, 14, C_LEAF, C_LEAF2);
+  G.blob(18, 26, 30, 14, C_LEAF, C_LEAF2);
+  G.px(4, 12, 4, 2, C_LEAFHI); G.px(-2, 22, 5, 2, C_LEAFHI); G.px(26, 20, 4, 2, C_LEAFHI); G.px(14, 30, 4, 2, C_LEAFHI);
+}
+
+// speech bubble with "..." (dots appear one by one)
+static void dots(Grid& G, int x, int y, uint32_t t);
+static void bubble(Grid& G, int x, int y, int w, int h) {
+  G.blob(x, y, w, h, C_TEXT, C_OUT);
+  G.px(x + 3, y + h - 1, 2, 2, C_TEXT); G.px(x + 3, y + h + 1, 2, 1, C_OUT);
+}
+// round thought cloud (puffs + two trailing dots toward the head) with the coffee centred inside
+static void disc(Grid& G, int cx, int cy, int r, uint16_t c) {
+  for (int dy = -r; dy <= r; dy++) {
+    int h = 0;
+    while ((h + 1) * (h + 1) + dy * dy <= r * r + r) h++;
+    G.px(cx - h, cy + dy, 2 * h + 1, 1, c);
+  }
+}
+static void coffeeCloud(Grid& G, int cx, int cy, int type) {
+  static const int P[5][3] = {{-3, 1, 4}, {3, 1, 4}, {0, -2, 5}, {-1, 3, 4}, {2, 3, 4}};
+  for (int pass = 0; pass < 2; pass++)
+    for (int k = 0; k < 5; k++) disc(G, cx + P[k][0], cy + P[k][1], P[k][2] + (pass ? 0 : 1), pass ? C_TEXT : C_OUT);
+  disc(G, cx - 3, cy + 10, 2, C_OUT); disc(G, cx - 3, cy + 10, 1, C_TEXT);
+  G.px(cx - 6, cy + 13, 2, 2, C_OUT);
+  const int h = type == CUP_LONGBLACK ? 9 : (type == CUP_MOCHA ? 7 : 3), w = type == CUP_ESPRESSO ? 3 : 4;
+  cup(G, cx - w / 2, cy + 1 + (h + 1) / 2, type);
+}
+static void dots(Grid& G, int x, int y, uint32_t t) {
+  bubble(G, x, y, 13, 8);
+  for (int d = 0; d < 3; d++) if ((int)((t / 220) % 4) > d) G.px(x + 3 + d * 3, y + 3, 2, 2, C_OUT);
+}
+}  // namespace coffee
+
+static bool sceneCoffee(Gfx& g, uint32_t t) {
+  using namespace coffee;
+  Grid G(g, 2);
+  scenery(G, t);
+  barista(G);
+  const bool cupsReady = t >= T_CALL && t < T_GOT;
+  if (cupsReady) { cup(G, 81, LEDGE_Y, CUP_MOCHA); cup(G, 86, LEDGE_Y, CUP_LONGBLACK); cup(G, 91, LEDGE_Y, CUP_ESPRESSO); }
+  ledge(G, t >= T_BEEP && t < T_BEEP + 600);
+
+  tree(G);
+
+  const Person* P[3] = {&ME, &GREY, &DARK};
+  const int step = 1 + (int)((t / 170) % 2);
+  if (t < T_TOBENCH) {                                       // arrive in a line, order, everyone tries to pay
+    for (int i = 2; i >= 0; i--) {
+      const int x0 = QX[i] - 130;
+      const int x = t < T_ARRIVE ? lerpi(x0, QX[i], t, T_ARRIVE) : QX[i];
+      const int hold = (t >= T_PAY) ? 1 : 0;
+      walker(G, *P[i], x, +1, t < T_ARRIVE ? step : 0, hold);
+    }
+    // the front guy orders for all three, the barista answers, then everyone taps their phone together
+    if ((t >= T_ORD1 && t < T_ORD2 - 150) || (t >= T_ORD2 && t < T_REPLY - 150))   // Creatorverse guy: two lines
+      dots(G, QX[2] - 4, 38, t - (t >= T_ORD2 ? T_ORD2 : T_ORD1));
+    if (t >= T_REPLY && t < T_PAY) dots(G, 80, 42, t);
+  } else if (t < T_SIT) {                                    // walk over to the tree
+    for (int i = 0; i < 3; i++) walker(G, *P[i], lerpi(QX[i], BX[i], t - T_TOBENCH, T_SIT - T_TOBENCH), -1, step, 0);
+  } else if (t < T_UP) {                                     // standing under the tree, chatting while we wait
+    const bool called = t >= T_CALL;
+    for (int i = 0; i < 3; i++) {
+      const int dir = called ? +1 : (i == 0 ? +1 : -1);      // facing each other; all turn when called
+      walker(G, *P[i], BX[i], dir, 0, 0);
+    }
+    if (t >= T_SIT + 600 && t < T_CALL - 1200) dots(G, BX[1] - 4, 30, t);   // one bubble: the chat
+    if (called) dots(G, 80, 42, t);                                           // barista calls
+  } else if (t < T_LEAVE) {                                  // go up to the hatch, grab the coffees
+    for (int i = 2; i >= 0; i--) {
+      const int x = t < T_PICK ? lerpi(BX[i], QX[i], t - T_UP, T_PICK - T_UP) : QX[i];
+      walker(G, *P[i], x, +1, t < T_PICK ? step : 0, 0);   // hands free while the clouds show
+    }
+    if (t >= T_GOT)                                          // got it: a bubble over each head shows their coffee
+      for (int i = 0; i < 3; i++) {
+        const int cy = i == 0 ? 47 : (i == 1 ? 21 : 31);   // grey's cloud higher so the two tall ones don't clash
+        coffeeCloud(G, QX[i] + 3, cy, P[i]->cup);
+      }
+  } else {                                                   // back to the office, coffees in hand
+    for (int i = 0; i < 3; i++) walker(G, *P[i], QX[i] - lerpi(0, 160, t - T_LEAVE, COFFEE_MS - T_LEAVE), -1, step, 2);
+  }
+  return t >= COFFEE_MS;
+}
+
+// =================================================================== LIGHT RAIL home (160x120, 2 px)
+// Waiting for the 378, a colleague walks by, skip the bus and walk with him around the lake to the light rail.
+// Both get on; at Moore Park I hop off, he rides on, I walk home. 19.5 s.
+namespace lightrail {
+using coffee::Person; using coffee::C_LEAF2;
+static constexpr uint16_t C_TRAM = RGB(214, 30, 40), C_TRAM2 = RGB(170, 20, 30), C_TRAMW = RGB(244, 244, 244),
+    C_TRAMW2 = RGB(200, 204, 210), C_SKIRT = RGB(40, 40, 46), C_LAKE = RGB(76, 146, 196), C_LAKE2 = RGB(120, 184, 224),
+    C_LAKE3 = RGB(58, 120, 170), C_FARTREE = RGB(70, 130, 84), C_GRASS = RGB(96, 168, 88), C_WIRE = RGB(60, 60, 66),
+    C_TACTILE = RGB(244, 200, 40), C_PLAT = RGB(150, 150, 156), C_PLAT2 = RGB(128, 128, 134), C_DUCK = RGB(250, 250, 246),
+    C_GREENTEE = RGB(36, 74, 56), C_GREENTEE2 = RGB(28, 58, 44), C_JEANS = RGB(60, 74, 104), C_JEANS2 = RGB(46, 58, 84),
+    C_TRUNKLR = RGB(110, 76, 50), C_MYTEE = RGB(36, 56, 110), C_MYSHORT = RGB(30, 30, 34), C_MYSHORT2 = RGB(20, 20, 24),
+    C_HISBAG = RGB(64, 64, 70), C_HARB = RGB(34, 96, 138), C_HARB2 = RGB(84, 148, 186), C_HARB3 = RGB(24, 74, 112),
+    C_TOWERG = RGB(96, 130, 160), C_SANDST = RGB(204, 180, 136), C_SANDST2 = RGB(226, 206, 166), C_RAIL = RGB(70, 74, 80),
+    C_PAVE = RGB(196, 190, 180), C_PAVE2 = RGB(176, 170, 160), C_PALM = RGB(70, 128, 70), C_PALM2 = RGB(44, 96, 52),
+    C_TRUNK2LR = RGB(140, 104, 70), C_GRASS2 = RGB(84, 128, 80), C_UPPERLR = RGB(170, 150, 136), C_HISBAG2 = RGB(44, 44, 50), C_LEAFLR = RGB(76, 150, 76), C_WARMLR = RGB(250, 214, 140);
+static const Person HIM = {16, 12, 11, coffee::HAIR_CROP, false, 3, 0, 1, false,
+                           C_GREENTEE, C_GREENTEE2, C_JEANS, C_JEANS2, coffee::C_SHOEDK, false};
+static const int FLOOR = 100;
+static const uint32_t LR_MS = 19500, A_END = 3600, B_END = 9000, C_END = 13600;
+
+// me: dark blue tee + black shorts (backpack, headphones as usual)
+static void me(Grid& G, int x, int dir, int pose) {
+  bus::drawMeSide(G, x, FLOOR, dir, pose, false, C_MYTEE, C_MYSHORT, C_MYSHORT2, true);
+}
+static void him(Grid& G, int x, int dir, int pose) {          // with his bag on his back
+  auto FX = [&](int dx, int w) { return dir > 0 ? x + dx : x - dx - w; };
+  const int shirtTop = FLOOR - HIM.legs - HIM.torso + 1;
+  G.box(FX(-11, 7), shirtTop, 7, 12, C_HISBAG); G.px(FX(-10, 2), shirtTop + 5, 2, 5, C_HISBAG2);
+  coffee::walker(G, HIM, x, dir, pose, 0);
+  G.px(FX(-3, 1), shirtTop + 1, 1, 9, C_HISBAG2);           // strap
+}
+static int walkStep(uint32_t t) { return 1 + (int)((t / 170) % 2); }
+
+static void skyCity(Grid& G, int par) {
+  G.px(0, 0, 160, 30, C_SKY2); G.px(0, 30, 160, 32, C_SKY);
+  for (int i = 0; i < 12; i++) {
+    const int w = 10 + (i * 7) % 8, h = 18 + (i * 13) % 18, x = ((i * 19 - par) % 228 + 228) % 228 - 34;
+    G.px(x, 62 - h, w, h, (i % 2) ? C_CITY2 : C_CITY);
+    for (int wy = 62 - h + 3; wy < 59; wy += 5)
+      for (int wx = x + 2; wx < x + w - 2; wx += 4) G.px(wx, wy, 2, 2, C_CITYWIN);
+  }
+}
+static void floorStrip(Grid& G, int scroll) {
+  G.px(0, FLOOR, 160, 20, C_PATH);
+  for (int x = -(scroll % 12); x < 160; x += 12) G.px(x, FLOOR, 1, 20, C_PATH2);
+  G.px(0, FLOOR + 6, 160, 1, C_PATH2);
+}
+
+// ---- A: the 378 stop
+static void shotStop(Grid& G, uint32_t t) {
+  skyCity(G, 0);
+  G.px(0, 62, 160, 18, C_ROAD);
+  for (int x = 4; x < 160; x += 16) G.px(x, 70, 8, 1, C_LANE);
+  G.px(0, 80, 160, 2, C_KERB); G.px(0, 82, 160, 18, C_PATH);
+  floorStrip(G, 0);
+  // blue bus-stop sign with a white B
+  G.px(121, 52, 2, 48, C_POLE);
+  coffee::disc(G, 122, 46, 7, C_OUT); coffee::disc(G, 122, 46, 6, C_STOPSIGN); coffee::disc(G, 122, 46, 5, C_TEXT);
+  coffee::disc(G, 122, 46, 4, C_STOPSIGN);
+  static const char* B[5] = {"XXX.", "X..X", "XXX.", "X..X", "XXX."};
+  for (int r = 0; r < 5; r++) for (int c = 0; c < 4; c++) if (B[r][c] == 'X') G.px(120 + c, 44 + r - 1, 1, 1, C_TEXT);
+  // he walks straight past without stopping; I look up, skip the 378 and catch up with him
+  const int hx = lerpi(-20, 200, t, A_END);
+  him(G, hx, +1, walkStep(t));
+  if (t < 1300) me(G, 112, -1, 3);                  // phone check, waiting for the 378
+  else if (t < 2500) me(G, 112, hx < 118 ? -1 : +1, 0);   // look up, watch him go past
+  else me(G, lerpi(112, 190, t - 2500, A_END - 2500), +1, walkStep(t));   // only then follow him
+  if (t >= 1600 && t < 2300) coffee::dots(G, 106, 52, t - 1600);
+}
+
+// ---- B: along the harbour (Darling Harbour look, no names): scrolling
+static void palm(Grid& G, int x) {
+  for (int k = 0; k < 7; k++) G.px(x + (k > 4 ? 1 : 0), 40 + k * 6, 3, 6, (k % 2) ? C_TRUNKLR : C_TRUNK2LR);
+  G.blob(x - 10, 36, 12, 4, C_PALM, C_PALM2); G.blob(x + 2, 36, 12, 4, C_PALM, C_PALM2);
+  G.blob(x - 8, 32, 9, 4, C_PALM, C_PALM2); G.blob(x + 3, 31, 10, 4, C_PALM, C_PALM2);
+  G.px(x - 1, 34, 5, 4, C_PALM2);
+}
+static void shotLake(Grid& G, uint32_t u) {
+  const int sc = (int)(u / 25);
+  G.px(0, 0, 160, 26, C_SKY2); G.px(0, 26, 160, 24, C_SKY);
+  for (int i = 0; i < 14; i++) {                    // CBD towers across the water, slow
+    const int w = 8 + (i * 5) % 7, h = 14 + (i * 11) % 26, x = ((i * 15 - sc / 5) % 210 + 210) % 210 - 24;
+    G.px(x, 50 - h, w, h, (i % 3 == 0) ? C_TOWERG : ((i % 2) ? C_CITY2 : C_CITY));
+    for (int wy = 50 - h + 2; wy < 48; wy += 4) G.px(x + 1, wy, w - 2, 1, C_CITYWIN);
+  }
+  G.px(0, 50, 160, 30, C_HARB);
+  for (int i = 0; i < 20; i++) {                    // ripples + tower reflections
+    const int x = ((i * 23 - sc / 2 + (int)((u / 400) % 3)) % 184 + 184) % 184 - 12, y = 53 + (i * 7) % 24;
+    G.px(x, y, 6 + (i % 3) * 2, 1, (i % 2) ? C_HARB2 : C_HARB3);
+  }
+  {                                                 // a moored boat
+    const int x = ((110 - sc / 2) % 220 + 220) % 220 - 30;
+    G.px(x, 66, 22, 4, C_TEXT); G.px(x + 2, 70, 18, 2, C_TRAMW2); G.px(x + 6, 61, 10, 5, C_TEXT);
+    G.px(x + 7, 62, 8, 2, C_GLASS);
+  }
+  // sandstone sea wall + harbour railing, then the paved promenade
+  G.px(0, 78, 160, 6, C_SANDST); G.px(0, 78, 160, 1, C_SANDST2);
+  for (int x = -(sc % 10); x < 160; x += 10) G.px(x, 70, 1, 8, C_RAIL);
+  G.px(0, 70, 160, 1, C_RAIL); G.px(0, 74, 160, 1, C_RAIL);
+  G.px(0, 84, 160, 16, C_PAVE);
+  for (int x = -(sc % 8); x < 160; x += 8) G.px(x, 84, 1, 16, C_PAVE2);
+  for (int i = 0; i < 4; i++) {                     // palms + lamp posts along the promenade
+    const int x = ((i * 52 - sc) % 208 + 208) % 208 - 24;
+    if (i % 2 == 0) palm(G, x + 10);
+    else { G.px(x + 10, 48, 2, 36, C_POLE); G.px(x + 7, 46, 8, 3, C_POLE); G.px(x + 8, 49, 6, 1, C_WARMLR); }
+  }
+  floorStrip(G, sc);
+  him(G, 88, +1, walkStep(u));                      // walking side by side, no talking
+  me(G, 70, +1, walkStep(u + 85));
+}
+
+// ---- the tram: mainly red with white; x = nose (left end), it runs leftwards
+static void tram(Grid& G, int x, int door, bool hisHead) {
+  const int L = 150, top = 40;
+  G.px(x + 10, 22, 60, 1, C_WIRE);                  // pantograph to the wire
+  G.px(x + 56, 23, 1, 10, C_WIRE); G.px(x + 50, 33, 14, 1, C_WIRE); G.px(x + 52, 34, 10, 4, C_TRAMW2);
+  G.blob(x, top, L, 50, C_TRAM, C_OUT);
+  G.px(x + 4, top + 1, L - 8, 4, C_TRAMW);          // white roof line
+  G.px(x + 2, top + 6, 10, 20, C_GLASS);            // windscreen
+  G.px(x + 3, top + 7, 3, 8, C_GLASS2);
+  for (int wx = x + 18; wx < x + L - 8; wx += 16) { G.px(wx, top + 8, 12, 16, C_GLASS); G.px(wx + 1, top + 9, 2, 6, C_GLASS2); }
+  if (hisHead) coffee::sideHeadP(G, HIM, x + 84, top + 10, -1, false);
+  G.px(x + 1, top + 26, L - 2, 3, C_TRAMW);         // white band
+  G.px(x + 2, top + 30, 5, 3, C_TRAMW);             // headlight
+  G.px(x + 1, top + 44, L - 2, 5, C_SKIRT);
+  for (int wx = x + 24; wx < x + L; wx += 40) G.px(wx, top + 46, 10, 4, C_OUT);
+  const int doors[2] = {38, 102};
+  for (int k = 0; k < 2; k++) {                     // double doors, white with glass; slide open
+    const int dx = x + doors[k], gap = door * 6 / 100;
+    G.px(dx - 1, top + 7, 16, 38, C_OUT);
+    G.px(dx, top + 8, 14, 36, C_INSIDE);
+    G.px(dx - gap, top + 8, 7, 36, C_TRAMW); G.px(dx - gap + 1, top + 10, 5, 18, C_GLASS);
+    G.px(dx + 7 + gap, top + 8, 7, 36, C_TRAMW); G.px(dx + 8 + gap, top + 10, 5, 18, C_GLASS);
+    G.px(dx - 1, top + 7, 1, 38, C_OUT); G.px(dx + 14, top + 7, 1, 38, C_OUT);
+  }
+}
+
+static const char* glyph(char ch, int r) {
+  static const char* A[5] = {".XX.", "X..X", "XXXX", "X..X", "X..X"}, *E[5] = {"XXX", "X..", "XX.", "X..", "XXX"},
+      *H[5] = {"X..X", "X..X", "XXXX", "X..X", "X..X"}, *K[5] = {"X..X", "X.X.", "XX..", "X.X.", "X..X"},
+      *L[5] = {"X..", "X..", "X..", "X..", "XXX"}, *M[5] = {"X...X", "XX.XX", "X.X.X", "X...X", "X...X"},
+      *N[5] = {"X..X", "XX.X", "X.XX", "X..X", "X..X"}, *O[5] = {".XX.", "X..X", "X..X", "X..X", ".XX."},
+      *P[5] = {"XXX.", "X..X", "XXX.", "X...", "X..."}, *R[5] = {"XXX.", "X..X", "XXX.", "X.X.", "X..X"},
+      *T[5] = {"XXX", ".X.", ".X.", ".X.", ".X."}, *W[5] = {"X...X", "X...X", "X.X.X", "X.X.X", ".X.X."},
+      *C[5] = {".XX", "X..", "X..", "X..", ".XX"}, *I[5] = {"X", "X", "X", "X", "X"},
+      *SP[5] = {"..", "..", "..", "..", ".."};
+  switch (ch) {
+    case 'A': return A[r]; case 'E': return E[r]; case 'H': return H[r]; case 'K': return K[r]; case 'L': return L[r];
+    case 'M': return M[r]; case 'N': return N[r]; case 'O': return O[r]; case 'P': return P[r]; case 'R': return R[r];
+    case 'C': return C[r]; case 'I': return I[r];
+    case 'T': return T[r]; case 'W': return W[r]; default: return SP[r];
+  }
+}
+static void stopBoard(Grid& G, const char* text) {
+  int total = 0;
+  for (const char* c = text; *c; c++) { int w = 0; while (glyph(*c, 0)[w]) w++; total += w + 1; }
+  total -= 1;                                        // in screen px (1 px per glyph cell, scaled x2 below)
+  const int bw = total + 6, bx = 158 - bw, by = 22;   // grid units: text drawn at 2 screen px per cell
+  G.px(bx, by, bw, 11, C_OUT); G.px(bx + 1, by + 1, bw - 2, 9, C_TEXT);
+  int x = G.sx(bx + 3);
+  const int y = G.sy(by + 3) - 1;
+  for (const char* c = text; *c; c++) {
+    int w = 0; while (glyph(*c, 0)[w]) w++;
+    for (int r = 0; r < 5; r++) for (int k = 0; k < w; k++)
+      if (glyph(*c, r)[k] == 'X') G.g.fillRect(x + k * 2, y + r * 2, 2, 2, C_OUT);
+    x += (w + 1) * 2;
+  }
+}
+static void platform(Grid& G, bool moore) {
+  skyCity(G, 40);
+  G.px(0, 22, 160, 1, C_WIRE);
+  if (moore) {                                       // park side: muted green
+    G.px(0, 62, 160, 24, C_GRASS2);
+    for (int gx = 2; gx < 160; gx += 7) G.px(gx, 64 + (gx % 3) * 3, 2, 1, C_LEAF2);
+  } else {                                           // George St: pedestrian paving, shopfronts behind
+    G.px(0, 50, 160, 20, C_UPPERLR);
+    for (int sx = 0; sx < 160; sx += 26) { G.px(sx + 3, 54, 20, 12, C_WARMLR); G.px(sx + 2, 52, 22, 2, C_TRAM2); G.px(sx + 25, 50, 1, 20, C_OUT); }
+    G.px(0, 70, 160, 16, C_PAVE);
+    for (int sx = 0; sx < 160; sx += 8) G.px(sx, 70, 1, 16, C_PAVE2);
+  }
+  for (int sx = 0; sx < 160; sx += 6) G.px(sx, 82, 4, 2, C_PLAT2);   // sleepers
+  G.px(0, 81, 160, 1, C_POLE); G.px(0, 84, 160, 1, C_POLE);         // rails
+  G.px(0, 86, 160, 4, C_SKIRT);                     // track bed
+  G.px(0, 90, 160, 10, C_PLAT); G.px(0, 91, 160, 2, C_TACTILE); G.px(0, 99, 160, 1, C_PLAT2);
+  floorStrip(G, 0);
+  // stop board: white with a black border, black capitals (TOWN HALL / MOORE PARK)
+  G.px(146, 34, 2, 56, C_POLE);
+  stopBoard(G, moore ? "MOORE PARK" : "CHINATOWN");
+}
+
+// ---- C: the light rail stop, a chat when it rolls in, both get on
+static void shotBoard(Grid& G, uint32_t u) {
+  platform(G, false);
+  int tx = 170, door = 0;
+  if (u >= 600 && u < 2200) { const int k = (int)(u - 600), K = 1600; tx = 10 + (160 * (K - k) / K) * (K - k) / K; }
+  else if (u >= 2200) tx = 10;
+  if (u >= 2400 && u < 3800) door = u < 2700 ? lerpi(0, 100, u - 2400, 300) : (u < 3500 ? 100 : lerpi(100, 0, u - 3500, 300));
+  if (u >= 4000) { const int k = (int)(u - 4000); tx = 10 - k * k / 2000; }
+  tram(G, tx, door, false);
+  // walk in, stop, chat (1-2 bubbles), then step into the first door
+  int hx = lerpi(-12, 44, u, 1500), mx = lerpi(-28, 28, u, 1500);
+  const bool board = u >= 3000;
+  if (board) { hx = lerpi(44, 56, u - 3000, 400); mx = lerpi(28, 56, u - 3000, 600); }
+  const bool walking = u < 1500 || board;
+  if (!(board && hx >= 56)) him(G, hx, +1, walking ? walkStep(u) : 0);
+  if (!(board && mx >= 52)) me(G, mx, +1, walking ? walkStep(u + 85) : 0);
+  if (u >= 1700 && u < 2400) coffee::dots(G, 40, 46, u - 1700);
+  if (u >= 2400 && u < 3000) coffee::dots(G, 24, 56, u - 2400);
+}
+
+// ---- D: Moore Park, I hop off, he rides on
+static void shotOff(Grid& G, uint32_t v) {
+  platform(G, true);
+  int tx = 170, door = 0;
+  if (v < 1400) { const int K = 1400, k = (int)v; tx = 10 + (160 * (K - k) / K) * (K - k) / K; }
+  else tx = 10;
+  if (v >= 1500 && v < 2900) door = v < 1800 ? lerpi(0, 100, v - 1500, 300) : (v < 2600 ? 100 : lerpi(100, 0, v - 2600, 300));
+  if (v >= 3000) { const int k = (int)(v - 3000); tx = 10 - k * k / 2000; }
+  tram(G, tx, door, true);
+  if (v >= 1800) {                                  // step off, turn to see him off, then walk home
+    int mx; int dir = -1, pose = walkStep(v);
+    if (v < 2400) mx = lerpi(52, 36, v - 1800, 600);
+    else if (v < 3900) { mx = 36; dir = +1; pose = 0; }
+    else { mx = lerpi(36, -20, v - 3900, (int)(LR_MS - C_END) - 3900); }
+    me(G, mx, dir, pose);
+  }
+}
+}  // namespace lightrail
+
+static bool sceneLightRail(Gfx& g, uint32_t t) {
+  using namespace lightrail;
+  Grid G(g, 2);
+  if (t < A_END) shotStop(G, t);
+  else if (t < B_END) shotLake(G, t - A_END);
+  else if (t < C_END) shotBoard(G, t - B_END);
+  else shotOff(G, t - C_END);
+  return t >= LR_MS;
+}
+
+// =================================================================== KOREAN BBQ night (160x120, 2 px)
+// Round table with the grill in the middle under the steel hood. I arrive first, three mates drop in, order,
+// grill the meat, beers up: kampai! 20 s.
+namespace kbbq {
+using coffee::Person;
+static constexpr uint16_t C_KWALL = RGB(92, 58, 42), C_KWALL2 = RGB(76, 46, 34), C_KTABLE = RGB(150, 100, 60),
+    C_KTABLE2 = RGB(120, 78, 46), C_KFLOOR = RGB(60, 40, 30), C_KFLOOR2 = RGB(48, 32, 24), C_STEEL = RGB(196, 200, 206),
+    C_STEEL2 = RGB(150, 154, 162), C_STEEL3 = RGB(232, 234, 238), C_COAL = RGB(230, 80, 30), C_COAL2 = RGB(255, 170, 40),
+    C_RAW = RGB(232, 120, 130), C_RAW2 = RGB(246, 200, 200), C_COOK = RGB(140, 70, 40), C_COOK2 = RGB(200, 140, 100),
+    C_BEER = RGB(244, 180, 40), C_BEER2 = RGB(220, 150, 20), C_FOAMK = RGB(252, 250, 240), C_MUG = RGB(210, 230, 236),
+    C_SOJU = RGB(70, 170, 90), C_SMOKE = RGB(200, 200, 206), C_SMOKE2 = RGB(170, 170, 178), C_LAMP = RGB(255, 206, 120),
+    C_NIGHT = RGB(24, 30, 54), C_MENU = RGB(244, 232, 200), C_MENU2 = RGB(200, 60, 50), C_PLATEK = RGB(240, 240, 236),
+    C_NAVYK = RGB(40, 52, 96), C_NAVYK2 = RGB(30, 40, 76), C_OLIVE = RGB(110, 120, 70), C_OLIVE2 = RGB(90, 100, 56),
+    C_BLACKT = RGB(44, 44, 50), C_BLACKT2 = RGB(34, 34, 40), C_APRON = RGB(40, 40, 46), C_KDENIM = RGB(64, 80, 116),
+    C_KDENIM2 = RGB(50, 64, 96), C_STOOL = RGB(110, 72, 44);
+// round table centred under the hood
+static const int GX = 80, TOP_Y = 76, FLOOR = 100, HEAD_Y = 49;
+// seats: 0 me (left, side-on facing right), 1 + 2 behind the table (front view), 3 right (side-on facing left)
+static const int SX[4] = {28, 63, 97, 132};
+static const Person P[4] = {
+    {13, 10, 10, coffee::HAIR_ME, true, 0, 0, 0, false, coffee::C_TEEGREY, coffee::C_TEEGREY2, C_KDENIM, C_KDENIM2, C_SHOE, false},
+    {13, 10, 10, coffee::HAIR_FRINGE, false, 0, 0, 1, false, C_NAVYK, C_NAVYK2, C_KHAKI, C_KHAKI2, C_SHOE, false},
+    {13, 10, 10, coffee::HAIR_TWOBLOCK, true, 0, 0, 1, false, C_OLIVE, C_OLIVE2, C_BLACKT, C_BLACKT2, C_SHOE, false},
+    {13, 10, 10, coffee::HAIR_CAP, false, 0, 0, 1, false, C_BLACKT, C_BLACKT2, C_KDENIM, C_KDENIM2, C_SHOE, false}};
+static const Person WAITER = {13, 10, 10, coffee::HAIR_CAP, false, 0, 0, 1, false, C_APRON, C_APRON, C_APRON, C_APRON,
+                              coffee::C_SHOEDK, false};
+static const uint32_t KBBQ_MS = 20000, ARRIVE[4] = {0, 3700, 3000, 4300}, T_ORDER = 6100, T_WAIT_IN = 6900,
+                      T_SERVE = 7800, T_WAIT_OUT = 8400, T_GRILL = 8900, T_COOKED = 12600, T_CHEERS = 13800,
+                      T_CLINK = 14500, T_DRINK = 16000;
+static uint32_t walkMs(int i) { return (uint32_t)(SX[i] + 18) * 22; }
+static bool seated(int i, uint32_t t) { return t >= ARRIVE[i] + walkMs(i); }
+static int faceDir(int i) { return i == 0 ? +1 : -1; }
+
+static void room(Grid& G, uint32_t t) {
+  G.px(0, 0, 160, 100, C_KWALL);
+  for (int x = 0; x < 160; x += 10) G.px(x, 0, 1, 100, C_KWALL2);
+  G.px(0, 0, 160, 4, C_KWALL2);
+  G.px(0, 30, 16, 70, C_OUT); G.px(1, 32, 13, 68, C_NIGHT); G.px(3, 34, 2, 20, C_GLASS2);     // door, night outside
+  for (int x = 22; x < 160; x += 9) {                                                     // warm string lights
+    G.px(x, 6 + ((x / 9) % 2), 1, 1, C_OUT);
+    G.px(x - 1, 7 + ((x / 9) % 2), 3, 3, ((t / 500 + x) % 7) ? C_LAMP : C_COAL2);
+  }
+  const int mxs[2] = {22, 114};
+  for (int k = 0; k < 2; k++) {                                                           // menu boards
+    const int mx = mxs[k];
+    G.px(mx, 16, 24, 18, C_OUT); G.px(mx + 1, 17, 22, 16, C_MENU);
+    G.px(mx + 3, 19, 8, 6, C_MENU2); G.px(mx + 13, 20, 8, 1, C_OUT); G.px(mx + 13, 23, 6, 1, C_OUT);
+    G.px(mx + 3, 27, 8, 1, C_OUT); G.px(mx + 13, 27, 8, 1, C_OUT); G.px(mx + 3, 30, 12, 1, C_OUT);
+  }
+  G.px(0, FLOOR, 160, 20, C_KFLOOR);
+  for (int x = 0; x < 160; x += 16) G.px(x, FLOOR, 1, 20, C_KFLOOR2);
+  G.px(0, FLOOR + 8, 160, 1, C_KFLOOR2);
+}
+
+static void hood(Grid& G) {
+  G.px(GX - 6, 0, 12, 34, C_STEEL); G.px(GX - 6, 0, 1, 34, C_STEEL2); G.px(GX + 5, 0, 1, 34, C_STEEL2);
+  G.px(GX - 3, 0, 2, 34, C_STEEL3);
+  for (int y = 8; y < 34; y += 9) G.px(GX - 6, y, 12, 1, C_STEEL2);
+  for (int k = 0; k < 8; k++) G.px(GX - 7 - k, 34 + k, 14 + 2 * k, 1, k == 7 ? C_STEEL2 : C_STEEL);
+  G.px(GX - 14, 42, 28, 1, C_OUT);
+}
+
+static void mug(Grid& G, int x, int y, bool handleRight, int level = 100) {
+  G.px(x - 1, y - 1, 8, 10, C_OUT);
+  G.px(x, y, 6, 8, C_MUG);
+  const int bh = 7 * level / 100;
+  G.px(x, y + 8 - bh, 6, bh, C_BEER); G.px(x + 1, y + 8 - bh, 1, bh, C_BEER2);
+  if (level > 20) G.px(x, y + 8 - bh - 1, 6, 2, C_FOAMK);
+  const int hx = handleRight ? x + 7 : x - 3;
+  G.px(hx, y + 1, 3, 1, C_OUT); G.px(hx + (handleRight ? 2 : 0), y + 1, 1, 5, C_OUT); G.px(hx, y + 5, 3, 1, C_OUT);
+}
+
+static void frontHead(Grid& G, const Person& p, int cx, int ht, int look, bool closed) {
+  G.box(cx - 8, ht, 16, 14, C_BODY);
+  switch (p.hair) {
+    case coffee::HAIR_FRINGE:
+      G.px(cx - 8, ht - 1, 16, 4, C_HAIR); G.px(cx - 7, ht + 3, 14, 1, C_HAIR);
+      G.px(cx - 8, ht + 1, 2, 6, C_HAIR); G.px(cx + 6, ht + 1, 2, 6, C_HAIR); break;
+    case coffee::HAIR_TWOBLOCK:
+      G.px(cx - 7, ht - 3, 14, 5, C_HAIR); G.px(cx - 3, ht + 2, 6, 1, C_HAIR);
+      G.px(cx - 8, ht + 1, 2, 5, coffee::C_SHAVE); G.px(cx + 6, ht + 1, 2, 5, coffee::C_SHAVE); break;
+    case coffee::HAIR_CAP:
+      G.px(cx - 8, ht - 2, 16, 5, coffee::C_CAP); G.px(cx - 9, ht + 2, 18, 1, coffee::C_CAP);
+      G.px(cx - 8, ht + 3, 2, 3, C_HAIR); G.px(cx + 6, ht + 3, 2, 3, C_HAIR); break;
+    default:
+      G.px(cx - 7, ht + 1, 14, 3, C_HAIR); G.px(cx - 7, ht + 1, 2, 6, C_HAIR); G.px(cx + 5, ht + 1, 2, 6, C_HAIR);
+  }
+  const int ey = ht + 6;
+  if (closed) { G.px(cx - 5 + look, ey + 1, 3, 1, C_EYE); G.px(cx + 2 + look, ey + 1, 3, 1, C_EYE); }
+  else { G.px(cx - 4 + look, ey, 2, 2, C_EYE); G.px(cx + 2 + look, ey, 2, 2, C_EYE); }
+  if (p.glasses) { G.frame(cx - 6, ey - 2, 6, 5, C_OUT); G.frame(cx + 1, ey - 2, 6, 5, C_OUT); G.px(cx, ey - 1, 1, 1, C_OUT); }
+  G.px(cx - 1, ht + 10, 2, 1, C_EYE);
+}
+
+// ---- the two behind the table (front view); the table hides their lower half
+static void backBody(Grid& G, const Person& p, int cx, int look, bool closed) {
+  G.box(cx - 7, 62, 14, 16, p.shirt);
+  G.px(cx - 6, 63, 12, 1, p.shirt2);
+  frontHead(G, p, cx, HEAD_Y, look, closed);
+}
+// state: 0 rest, 1 tongs, 2 mug up (cheers), 3 drinking
+static void backHands(Grid& G, const Person& p, int cx, int state, uint32_t t) {
+  const int in = cx < GX ? +1 : -1, nx = in > 0 ? cx + 5 : cx - 9, ox = in > 0 ? cx - 9 : cx + 5;
+  G.box(ox, 63, 4, 9, p.shirt); G.box(ox, 71, 4, 5, C_BODY);
+  if (state == 2) {
+    const int lift = t >= T_CLINK - 300 && t < T_CLINK + 200 ? 2 : 0;
+    G.box(nx, 56, 4, 8, p.shirt); G.box(nx, 52, 4, 5, C_BODY);
+    mug(G, in > 0 ? nx + 3 + lift : nx - 7 - lift, 44, in < 0);
+  } else if (state == 3) {
+    G.box(nx, 60, 4, 6, p.shirt); G.box(nx + (in > 0 ? -2 : 2), 58, 4, 4, C_BODY);
+    mug(G, cx - 3, 56, in > 0, 50);
+  } else {
+    G.box(nx, 63, 4, 9, p.shirt); G.box(nx, 71, 4, 5, C_BODY);
+  }
+}
+
+// ---- the two at the sides: side-on on a stool, facing the grill
+static void sideBody(Grid& G, const Person& p, int cx, int dir, bool closed) {
+  auto FX = [&](int dx, int w) { return dir > 0 ? cx + dx : cx - dx - w; };
+  G.px(FX(-6, 12), 84, 12, 2, C_STOOL); G.px(FX(-1, 3), 86, 3, 14, C_STOOL);              // stool
+  G.box(FX(-4, 13), 78, 13, 5, p.pants);                                                   // thigh toward the table
+  G.box(FX(5, 4), 82, 4, 16, p.pants);                                                     // shin
+  G.box(FX(4, 7), 97, 7, 3, p.shoe);
+  G.box(FX(-5, 10), 63, 10, 16, p.shirt);
+  coffee::sideHeadP(G, p, cx, HEAD_Y + 1, dir, false);
+  if (closed && p.hair != coffee::HAIR_ME) {
+    const int ey = HEAD_Y + 1 + 7;
+    G.px(FX(4, 2), ey - 1, 2, 3, C_BODY); G.px(FX(3, 3), ey, 3, 1, C_EYE);
+  }
+}
+static void sideHands(Grid& G, const Person& p, int cx, int dir, int state, uint32_t t) {
+  auto FX = [&](int dx, int w) { return dir > 0 ? cx + dx : cx - dx - w; };
+  if (state == 1) {                                                // tongs reaching the grill
+    G.box(FX(-2, 4), 64, 4, 5, p.shirt); G.box(FX(1, 10), 68, 10, 3, C_BODY);
+    const int jig = (int)((t / 200) % 2);
+    G.px(FX(10, 22), 68 + jig, 22, 1, C_STEEL2); G.px(FX(10, 22), 70 + jig, 22, 1, C_STEEL);
+  } else if (state == 2) {                                         // mug up toward the middle
+    const int lift = t >= T_CLINK - 300 && t < T_CLINK + 200 ? 2 : 0;
+    G.box(FX(-2, 4), 63, 4, 4, p.shirt); G.box(FX(1, 10), 64, 10, 3, C_BODY);   // arm out past the face, then up
+    G.box(FX(9, 3), 54, 3, 12, C_BODY);
+    mug(G, FX(10 + lift, 6), 46, dir < 0);
+  } else if (state == 3) {                                         // drinking
+    G.box(FX(-2, 4), 64, 4, 4, p.shirt); G.box(FX(1, 5), 62, 5, 3, C_BODY);
+    mug(G, FX(4, 6), HEAD_Y + 8, dir < 0, 50);
+  } else {                                                         // forearm resting on the table
+    G.box(FX(-2, 4), 64, 4, 5, p.shirt); G.box(FX(1, 10), 70, 10, 3, C_BODY);
+  }
+}
+
+static void table(Grid& G) {
+  G.px(GX - 6, TOP_Y + 4, 12, FLOOR - TOP_Y - 6, C_KTABLE2);                  // pedestal
+  G.px(GX - 16, FLOOR - 3, 32, 3, C_KTABLE2); G.px(GX - 14, FLOOR - 4, 28, 1, C_KTABLE);
+  for (int dy = -6; dy <= 6; dy++) {                                         // round top, seen from the front
+    int h = 0;
+    while ((h + 1) * (h + 1) * 36 + dy * dy * 44 * 44 <= 44 * 44 * 36) h++;
+    G.px(GX - h, TOP_Y + dy, 2 * h, 1, dy >= 4 ? C_KTABLE2 : C_KTABLE);
+  }
+  G.px(GX - 43, TOP_Y, 1, 1, C_KTABLE2); G.px(GX + 42, TOP_Y, 1, 1, C_KTABLE2);
+}
+
+static void grill(Grid& G, uint32_t t) {
+  const bool on = t >= T_GRILL - 600;
+  G.px(GX - 15, 72, 30, 6, C_OUT);
+  G.px(GX - 14, 73, 28, 4, on ? (((t / 160) % 2) ? C_COAL : C_COAL2) : C_STEEL2);
+  for (int x = GX - 13; x < GX + 13; x += 3) G.px(x, 73, 1, 4, C_OUT);
+  G.px(GX - 16, 71, 32, 2, C_STEEL); G.px(GX - 16, 78, 32, 1, C_STEEL2);
+  if (t >= T_GRILL && t < T_DRINK + 1600) {
+    const int k = clampi((int)(t - T_GRILL) * 100 / (int)(T_COOKED - T_GRILL), 0, 100);
+    const bool flip = ((t - T_GRILL) / 1200) % 2;
+    for (int i = 0; i < 4; i++) {
+      const int mx = GX - 13 + i * 7, my = 69 - (flip && ((t / 120) % 4 == i) ? 1 : 0);
+      G.px(mx, my, 6, 3, k < 50 ? C_RAW : C_COOK2);
+      G.px(mx, my + (flip ? 2 : 0), 6, 1, k < 80 ? C_RAW2 : C_COOK);
+      if (k > 30) G.px(mx + 1 + i % 2, my + 1, 1, 1, C_COOK);
+    }
+    for (int s2 = 0; s2 < 4; s2++) {
+      const int ph = (int)((t / 70 + s2 * 9) % 36);
+      G.px(GX - 6 + s2 * 4 + ((ph / 6) % 2), 66 - ph / 2, 3 - ph / 18, 2, (s2 % 2) ? C_SMOKE : C_SMOKE2);
+    }
+    if ((t / 90) % 3 == 0) G.px(GX - 10 + (int)(t % 20), 68, 1, 1, C_COAL2);
+  }
+}
+
+static void tableItems(Grid& G, uint32_t t, const int* state) {
+  if (t < T_SERVE) return;
+  G.px(48, 72, 7, 3, C_PLATEK); G.px(49, 71, 5, 1, C_SOJU);          // banchan
+  G.px(105, 72, 7, 3, C_PLATEK); G.px(106, 71, 5, 1, C_MENU2);
+  G.px(98, 78, 10, 3, C_PLATEK);
+  if (t < T_GRILL) for (int i = 0; i < 3; i++) G.px(99 + i * 3, 77, 2, 2, C_RAW);
+  G.px(56, 66, 3, 10, C_SOJU); G.px(56, 64, 3, 2, C_OUT);           // green bottle
+  static const int MX[4] = {38, 66, 88, 116}, MY[4] = {70, 70, 70, 70};
+  for (int i = 0; i < 4; i++) if (state[i] < 2) mug(G, MX[i], MY[i], i >= 2);
+}
+
+static void burst(Grid& G, int cx, int cy) {
+  static const int D[8][2] = {{0, -1}, {1, -1}, {1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}};
+  for (int k = 0; k < 8; k++) {
+    G.px(cx + D[k][0] * 4, cy + D[k][1] * 4, 1, 1, C_LAMP); G.px(cx + D[k][0] * 6, cy + D[k][1] * 6, 1, 1, C_FOAMK);
+  }
+}
+}  // namespace kbbq
+
+static bool sceneKbbq(Gfx& g, uint32_t t) {
+  using namespace kbbq;
+  Grid G(g, 2);
+  room(G, t);
+  int state[4] = {0, 0, 0, 0};
+  for (int i = 0; i < 4; i++) {
+    if (t >= T_GRILL && t < T_CHEERS && i == 0) state[i] = 1;   // I'm on the tongs
+    if (t >= T_CHEERS && t < T_DRINK) state[i] = 2;
+    if (t >= T_DRINK && ((t - T_DRINK) / 900 + i) % 3 == 0) state[i] = 3;
+  }
+  const bool cheers = t >= T_CLINK - 200 && t < T_CLINK + 900;
+  for (int i = 1; i <= 2; i++) {
+    if (!seated(i, t)) continue;
+    int look = 0;
+    if (t >= T_WAIT_IN && t < T_WAIT_OUT + 400) look = +1;
+    else if (t >= T_GRILL && t < T_CHEERS) look = i == 1 ? +1 : -1;
+    backBody(G, P[i], SX[i], look, cheers || state[i] == 3);
+  }
+  for (int i = 0; i < 4; i += 3) if (seated(i, t)) sideBody(G, P[i], SX[i], faceDir(i), cheers || state[i] == 3);
+  table(G);
+  grill(G, t);
+  tableItems(G, t, state);
+  for (int i = 1; i <= 2; i++) if (seated(i, t)) backHands(G, P[i], SX[i], state[i], t);
+  for (int i = 0; i < 4; i += 3) if (seated(i, t)) sideHands(G, P[i], SX[i], faceDir(i), state[i], t);
+  if (t >= T_CLINK - 100 && t < T_CLINK + 900) { burst(G, 46, 46); burst(G, 114, 46); burst(G, 80, 50); }
+  for (int i = 0; i < 4; i++)                                   // still walking in from the door
+    if (t >= ARRIVE[i] && !seated(i, t))
+      coffee::walker(G, P[i], lerpi(-14, SX[i], (int)(t - ARRIVE[i]), (int)walkMs(i)), +1, 1 + (int)((t / 170) % 2), 0);
+  hood(G);
+  if (t >= T_ORDER && t < T_WAIT_IN) coffee::dots(G, SX[2] - 6, 34, t - T_ORDER);
+  if (t >= T_WAIT_IN && t < T_WAIT_OUT + 900) {                // server with the tray
+    int wx; int dir = -1;
+    if (t < T_SERVE) wx = lerpi(176, 112, (int)(t - T_WAIT_IN), (int)(T_SERVE - T_WAIT_IN));
+    else if (t < T_WAIT_OUT) wx = 112;
+    else { wx = lerpi(112, 180, (int)(t - T_WAIT_OUT), 900); dir = +1; }
+    const bool walking = t < T_SERVE || t >= T_WAIT_OUT;
+    coffee::walker(G, WAITER, wx, dir, walking ? 1 + (int)((t / 170) % 2) : 0, 0);
+    if (t < T_SERVE) { G.px(wx - 20, 70, 14, 2, C_STEEL); for (int k = 0; k < 2; k++) mug(G, wx - 19 + k * 7, 61, false); }
+  }
+  return t >= KBBQ_MS;
+}
+
+// ---------------------------------------------------------------- scene table
+struct Scene { const char* name; bool (*draw)(Gfx&, uint32_t); uint32_t lenMs; };
+static const Scene SCENES[] = {
+    {"gym", sceneGym, GYM_LEN_MS},
+    {"bus378", sceneBus, BUS_LEN_MS},
+    {"office", sceneOffice, office::OFFICE_MS},
+    {"lunch", sceneLunch, lunch::LUNCH_MS},
+    {"coffee", sceneCoffee, coffee::COFFEE_MS},
+    {"lightrail", sceneLightRail, lightrail::LR_MS},
+    {"kbbq", sceneKbbq, kbbq::KBBQ_MS},
+};
+static const int NUM_SCENES = sizeof(SCENES) / sizeof(SCENES[0]);

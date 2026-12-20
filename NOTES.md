@@ -1,0 +1,167 @@
+# Stack-chan (M5Stack CoreS3) notes
+
+## Device (checked 20 Dec 2026 via boot log)
+- Official M5Stack Stack-chan, SKU m5stack-stack-chan, ESP32-S3 rev v0.2
+- Firmware: project "stack-chan" v1.5.1 (xiaozhi-based), ESP-IDF v5.5.4, launcher Mooncake 2.3.3
+- 16MB flash (ota_0 / ota_1 / assets 4MB), 8MB PSRAM
+- USB port on Mac: /dev/cu.usbmodem1101 (Espressif USB JTAG/serial)
+- All hardware OK: ILI9342C screen, FT6336 touch, GC0308 camera, Si12T head touch,
+  BMI270 IMU, PCF8563 RTC (AEST-10), SCS servos id1 zero=375 / id2 zero=729, AXP2101 power
+- Power save: sleep 300 s, shutdown 600 s (not when charging)
+
+## Apps
+AI Agent, Avatar, Dance, ESP-NOW Remote, App Center, EZData, Setup
+
+## Built-in MCP tools (AI can call)
+self.robot.get_head_angles / set_head_angles / set_led_color /
+create_reminder / get_reminders / stop_reminder
+
+## Tools
+- Python venv: `python3 -m venv .venv && .venv/bin/pip install esptool pyserial`
+- Boot log (reboots device, reads 15 s serial):
+  `.venv/bin/python -I tools/boot_log.py /dev/cu.usbmodem1101 logs/boot.txt`
+
+## Next steps
+1. On device: Setup -> Wi-Fi (user types Wi-Fi password themselves)
+2. AI Agent -> shows a 6-digit code -> link at https://xiaozhi.me (user signs in)
+3. Configure model / voice / personality on xiaozhi.me
+4. Ideas: Claude Code hook -> Stack-chan reactions; custom MCP tools
+
+## Session 20 Dec 2026 (2)
+- .venv created: esptool 5.7.0, pyserial 3.5
+- Opening the serial port reboots the device, even with DTR/RTS held low first.
+  Don't open it while doing Wi-Fi setup or xiaozhi.me linking.
+- No serial command console: "help" over USB gets no reply. The Mac can't drive
+  head/LED over USB; a Claude Code hook needs another route (not chosen yet).
+- Hook work paused at user's request; waiting for their next request.
+- Plan to move head from Mac: BLE, like the official StackChan phone app
+  (github.com/m5stack/StackChan app/lib/util/blue_util.dart). Motion char
+  e2e5e5e1-1234-5678-1234-56789abcdef0, JSON
+  {"type":"bleMotion","pitchServo":{"angle":..,"speed":500},"yawServo":{...}};
+  LED char ...e2e5e5e4; avatar char ...e2e5e5e2. Writes over 20 B are fragmented
+  (header AA 55 C3 01, idx, total, len).
+- bleak installed; tools/ble_scan.py. Mac BLE works, but Stack-chan was NOT
+  advertising (on launcher, or during "Wi-Fi scanning"). Retry after Wi-Fi setup.
+- Device ID / MAC: <device MAC, see NOTES.private.md> (setup hotspot "Xiaozhi-XXXX", config http://192.168.4.1)
+- Wi-Fi configured via hotspot, but AI Agent shows "Connect to server failed",
+  no 6-digit code yet. Next: check internet on that Wi-Fi / try phone hotspot,
+  or read serial log (reboots device) to see exact error.
+- ROOT CAUSE (log: logs/boot-agent.clean.txt): opening AI Agent -> "[HAL] start xiaozhi"
+  -> crash: assert failed: tcpip_send_msg_wait_sem lwip tcpip.c:454 (Invalid mbox)
+  -> reboot. Happens every time (5x in 2 min), before any Wi-Fi activity. Firmware bug
+  in v1.5.1 or bad saved settings. GitHub m5stack/StackChan has no releases; update via M5Burner.
+  Plan: back up 16MB flash with esptool first, then try Setup Wi-Fi reset / firmware update.
+- xiaozhi.me: user signed in (Chrome); console has 0 agents, waiting for 6-digit code.
+
+## Backup (20 Dec 2026)
+- backup/stackchan-v1.5.1-full-16MB.bin (chmod 600; contains saved Wi-Fi password, never share)
+  sha256 80065c18a34e6a7b799e62f52c3760a82959c8a87d4a0b7888a41c2af4c5797c
+- Restore: .venv/bin/esptool --port /dev/cu.usbmodem1101 write-flash 0 backup/stackchan-v1.5.1-full-16MB.bin
+
+## Security review of firmware strings (v1.5.1, all in app partition ota_0)
+- wss://api.tenclass.net/xiaozhi/v1/ + /xiaozhi/ota/ : xiaozhi AI backend (China). Gets mic audio
+  (and camera images if the AI uses the camera).
+- http://47.113.125.164:12800 : StackChan app/relay server, Aliyun (Alibaba Cloud) IP,
+  plain HTTP (no TLS). /stackChan/device/info, /stackChan/apps (app list + firmware/download URLs).
+- https://ezdata2.m5stack.com/api/v2/device/registerMac : EZData app registers device MAC.
+- a public ntfy.sh topic (name kept private) : "AlertSignal" module, hardcoded PUBLIC ntfy
+  topic (same on every unit). Anyone can publish to it. Nearby strings: "shake head",
+  "launching app from url". Topic was empty when polled. Don't publish to it (hits other people's robots).
+- Likely crash link: log shows "[AlertSignal] start" immediately before the lwip
+  "Invalid mbox" assert, i.e. AlertSignal may make an HTTP call before the network stack is up. (inference)
+- Advice: put Stack-chan on a guest/IoT Wi-Fi network, not the main LAN.
+
+## Setup menu (from firmware strings)
+Change Wi-Fi | Device: Brightness, Volume, Timezone | AI.Agent: General (idle movement, start on boot),
+Power Saving | Hardware Test: Microphone, RGB Strip | Unbind & Reset ("Unbind and factory reset")
+| Firmware: V1.5.1 + "Check for Updates" (built-in OTA).
+- Dance app logs "Starting BLE server..." -> BLE (for Mac head control) is probably only on inside Dance.
+- Fix order: Firmware -> Check for Updates, then Unbind & Reset if still crashing.
+- 21 Dec 2026: Setup -> Check for Updates found a newer firmware; OTA installed OK (version TBD). Backup above is of v1.5.1.
+- Firmware now V1.6.2 (OTA). AI Agent no longer crashes; shows face and answers speech
+  ("could you say it again more clearly") -> connected to an AI backend WITHOUT xiaozhi.me linking
+  (console still 0 agents). Backend/account path for 1.6.2 not yet confirmed.
+- Robot is bound to the user's own M5Stack account (shown in Setup). AI settings live in the
+  M5Stack side (StackChan World app / my.m5stack.com), NOT xiaozhi.me -> 0 agents there is expected.
+  xiaozhi.me linking not needed.
+
+## Mac -> Stack-chan control over Bluetooth: WORKING (21 Dec 2026, fw 1.6.2)
+- Open the Dance app on the robot (BLE only runs there). It advertises as 'StackChan',
+  service e2e5e5e0-1234-5678-1234-56789abcdef0, mfr data = MAC. MTU 512. Battery service 0x180F.
+- tools/stackchan_ble.py:
+    .venv/bin/python -I tools/stackchan_ble.py head YAW PITCH [SPEED]   # yaw -128..128 (neg=robot's left), pitch 0..90, speed 100..1000
+    .venv/bin/python -I tools/stackchan_ble.py led '#RRGGBB'
+    .venv/bin/python -I tools/stackchan_ble.py demo                      # left/right/center (confirmed moves)
+- Angles are degrees (from firmware MCP tool text). LED confirmed working. Face char e2e5e5e2 not tried yet.
+- Next: Claude Code hook (Stop / Notification) calling this script.
+- CORRECTION: BLE motion angles are TENTHS of a degree (app clamps yaw -1280..1280, pitch 0..900).
+  First demo moved only 2.5 deg. Script now takes degrees and multiplies by 10.
+- Face (char e2e5e5e2): {"type":"bleAvatar","leftEye":{x,y,rotation,weight,size},"rightEye":..,"mouth":..}
+  weight = openness 0..100 (eyes default 100, mouth 0); eye rotation tenths of deg (app happy: -2150/+2150).
+  Presets in script: neutral happy sad sleepy surprised wink; `faces` cycles them. Sent OK; visual result TBD.
+- Source of formats: app/lib/view/util/stack_chan_face_view.dart, app/lib/model/dance_list.dart (m5stack/StackChan).
+
+## Gym pixel-art firmware (in progress, 21 Dec 2026)
+- Security: Secure Boot DISABLED, Flash Encryption DISABLED (esptool get-security-info).
+- Partitions: nvs 0x9000, otadata 0xd000 (0x2000), ota_0 0x20000, ota_1 0x510000 (each 0x4f0000), assets 0xa00000.
+- otadata: seq1->ota_0 (old 1.5.1), seq2->ota_1 = Stack-chan 1.6.2 (running). slot = (seq-1)%2, CRC = crc32(seq, 0xFFFFFFFF).
+- gym/gym.ino (M5Unified, arduino-cli, esp32 core 4.0.0, FQBN esp32:esp32:m5stack_cores3:FlashSize=16M,PSRAM=enabled).
+  Tap = pause, hold 2 s = esp_ota_set_boot_partition(other slot) -> back to Stack-chan.
+  Preview on Mac: .venv/bin/python -I gym/preview.py gym/preview (poses.png, gym.gif).
+- Flash plan (app ONLY, never merged.bin): fresh NVS backup, then
+  esptool write-flash 0x20000 gym/build/gym.ino.bin 0xd000 <otadata from tools/otaslot.py ... 0>
+- Back to Stack-chan manually: tools/otaslot.py <current otadata> 1 out.bin, write at 0xd000.
+- Note: a future Stack-chan OTA update will probably overwrite ota_0 (the gym slot).
+- 21 Dec 2026: GYM FLASHED to ota_0 (0x20000) and otadata switched (seq3 -> ota_0). Boot log confirms
+  "Loaded app from partition at offset 0x20000", no crash. Stack-chan 1.6.2 untouched in ota_1.
+  Backups: backup/nvs-fw1.6.2-*.bin (settings), backup/otadata-boot-stackchan-ota1.bin, backup/otadata-boot-gym-ota0.bin.
+  Back to Stack-chan: hold screen 2 s in gym; or
+    .venv/bin/esptool --port /dev/cu.usbmodem1101 write-flash 0xd000 backup/otadata-boot-stackchan-ota1.bin
+  Re-flash gym after edits: arduino-cli compile (FQBN above) then write-flash 0x20000 gym/build/gym.ino.bin
+  (+ otadata for ota_0 if it's not the boot slot). Final look: glasses, over-ear headphones, black hair,
+  black tee w/ tiny logo on his left chest, black shorts, white shoes w/ blue dot, bar in front, 2 sweat drops,
+  one breath puff at lockout, white/red SNAP FITNESS sign on wide building, grey floor, "REPS n" top-left.
+- Screen rotation for gym on Stack-chan: setRotation(0) -> 320x240 (M5 board id 27). setRotation(1) showed it turned 90 deg. (GYM_ROTATION define in gym.ino)
+
+## 2026-12-21 — Multi-scene firmware ("day in the life") flashed to ota_0
+- `gym/gym.ino` now includes `gym/scenes.h` (shared with the Mac preview). Scenes: `gym` (8 reps, 16 s) and `bus378` (15.2 s). They play in order and loop.
+- Controls: **tap = skip to the next scene**, **hold 2 s = back to Stack-chan** (sets boot partition to ota_1 and reboots).
+- Build: `arduino-cli compile --fqbn esp32:esp32:m5stack_cores3:FlashSize=16M,PSRAM=enabled --output-dir gym/build gym`
+- Flash the app only: `.venv/bin/esptool --port /dev/cu.usbmodem1101 write-flash 0x20000 gym/build/gym.ino.bin` (hash verified; ~543 KB).
+- Boot log (logs/boot-gym.txt): `Loaded app from partition at offset 0x20000`, `GYM scenes=2 rot=0 w=320 h=240`, `GYM scene -> bus378`, `GYM scene -> gym`. No crashes.
+- Preview on the Mac: `clang++ -std=c++17 -O2 -Wall -o gym/host/preview_host gym/host/preview_host.cpp` then `.venv/bin/python -I gym/render_preview.py <scene index> gym/preview 100`.
+- Gotchas:
+  - Arduino defines a macro `F(x)`, so don't name helpers `F` in scenes.h (renamed to `FX`).
+  - Sometimes esptool can't connect ("No serial data received") even though the USB port shows up. Unplugging and replugging the robot's USB cable fixes it.
+- Bus scene: Sydney blue bus with a "Bus:378" destination sign. The stop is on the right: a blue sign with a white ring and "B", and the shelter in the far right corner. He waits mid-screen by the kerb. Boarding: back view, he turns his head left to tap the Opal reader (white, orange band, green screen), then turns right and walks in.
+- Next: the office scene (side view, 2 monitors + MacBook, Claude crab running around while he scrolls his phone).
+- 2026-12-21: every scene now draws the same bottom floor strip (`sharedFloor()`, screen rows 200–239: light grey tiles in the footpath colour) so the ground doesn't jump between scenes. **New scenes must call `sharedFloor()` and stand characters at about screen y 200.** Reflashed: hash verified, boot log OK.
+- 2026-12-21: every scene is exactly `SCENE_MS` = 15 s. Gym is now 6 slow reps (400 ms frames) plus a 0.6 s hold. Floors all start at screen row 200, but each scene keeps its own floor colour: the gym has its original dark floor, the bus a darker footpath (C_PATH 138 grey). Reflashed: hash verified, boot log shows gym ⇄ bus378 switching.
+- 2026-12-21: **office scene added** (`sceneOffice`, 20 s; it's longer than the others on purpose). Now 3 scenes play in order: gym → bus378 → office → repeat. Tap skips, hold 2 s goes back to Stack-chan.
+  - Office: side view of him at a yellow desk (black legs), a glass monitor stand with two monitors on one arm (left: music list, paused; right: Claude Code chat), the MacBook in side view, a tall cabinet with his backpack on the floor, one big window, and a pink LED "Amplify" sign (hand-drawn pixel letters in a dotted frame: pink and violet light chases, a sweeping shine, letters power on one by one at the start).
+  - Story: 3 rounds of him typing a prompt (long / two lines / short) and hitting Enter, then Claude replying for 4 s while the crab runs on the glass stand and he scrolls his phone. In each pause the crab looks up-right at the chat screen.
+  - Claude crab sprite matches the reference cell for cell (12x8 body, 2x2 arms, 1x2 eyes, 4 legs).
+  - Bug caught in the Mac preview: the chat line buffer was too small (25 lines > 24) and aborted. Raised to 40, and all three scenes were checked frame by frame with AddressSanitizer (`clang++ -fsanitize=address`).
+  - Flashed: hash verified; boot log shows `GYM scenes=3`, then bus378 → office → gym with no errors.
+- 2026-12-21: the "Amplify" sign is now steady pink neon tube letters straight on the wall (no panel, no frame, no shine). A darker purple light pulse (C_LILAC 176,130,245) runs through the letters A → y, then rests briefly and repeats. Flashed: hash verified; boot log shows all 3 scenes cycling with no errors.
+- 2026-12-21: his phone is now a Pixel 11 Pro XL in "Canyon" (peach C_CANYON 236,154,128 with a copper-gold rim, via `canyonPhone()`) in the bus and office scenes. Claude crab/bullet/welcome box made more orange (C_CLAWD 236,116,52). Flashed.
+- 2026-12-21: **lunch scene added** (`sceneLunch`, 20 s): SIG-CAFE (green sign with pixel-letter "SIG-CAFE"), the girl at the counter (pink tee, green apron, tied ponytail with a pink hair tie), a rice steamer, a green A-frame "XOI" board with a xoi picture (veggie, fried onion, braised pork + egg, pork floss), 2 steel tables + 4 chairs outside. He walks in, orders (bubble with a bowl, her ✓), she scoops and brings a light brown bowl, he carries it out, sits and eats. Lunch outfit: light blue shirt with rolled-up sleeves, light khaki trousers, no headphones (`sideHead(..., phones=false)` draws an ear). Now 4 scenes in order: gym → bus378 → office → lunch. Flashed; boot log OK.
+
+## 2026-12-21 — coffee scene + random order
+- Lunch: plain outlined ear (pink line removed).
+- New 5th scene `coffee` (20 s): Quick Brown Fox (brown café on a street corner, door by the corner, hatch on the left),
+  two 1.5x-tall colleagues (grey hair, salmon Claude tee, light-green Pixel; spiky hair + glasses, beige Creatorverse
+  shirt, white shorts, black phone). Order ("…"x2 + barista "…"), all tap phones together, wait under the tree, barista
+  calls, thought clouds show long black / espresso / mocha, then walk back with cups. Shop fox naps (z), wakes on the
+  call, looks at us at the hatch.
+- Scenes now play in random order (esp_random, never the same twice in a row); tap still skips.
+- ASan clean (coffee 20000/401). Flashed app 0x20000, boot log OK: "GYM scenes=5".
+
+## 2026-12-21 — lightrail + kbbq scenes, smart shuffle
+- `lightrail` (19.5 s): 378 stop, colleague (green tee, bag, 1.2x) walks past, I follow; Darling Harbour-style
+  promenade (no names); red/white tram at CHINATOWN (L2/L3, George St); hop off at MOORE PARK. Boards white/black.
+  My outfit there: dark blue tee + black shorts (drawMeSide got optional colour/shorts params).
+- `kbbq` (20 s): Korean BBQ, me + 3 friends (placeholder looks), order, server, grill under the steel hood, kampai.
+- Smart shuffle in gym.ino (nextScene): last-played scene sits out NUM_SCENES/2 picks; others weighted by
+  (rounds since shown)^2. Simulated: min gap 4, avg ~7, even counts.
+- 7 scenes total; ASan clean for lightrail (19500/391) and kbbq.
