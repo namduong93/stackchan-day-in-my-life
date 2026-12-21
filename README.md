@@ -21,7 +21,7 @@ Built together with [Claude Code](https://claude.com/claude-code). The full work
 
 - **Tap** the screen to skip to the next scene.
 - **Hold 5 s** to go back to the stock Stack-chan firmware (it boots the other OTA slot).
-- **Idle 20 min** (no touch): it falls asleep: the Night scene loops with the screen dimmed until the next tap, which
+- **Idle 40 min** (no touch): it falls asleep: the Night scene loops with the screen dimmed until the next tap, which
   wakes it back into the shuffle. Night only plays while idle; the shuffle never picks it.
 - **Smart shuffle**: a scene that just played sits out the next few picks, and the rest are weighted by how long
   they've waited, so the order stays unpredictable without repeats.

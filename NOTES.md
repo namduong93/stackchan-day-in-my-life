@@ -216,3 +216,6 @@ Power Saving | Hardware Test: Microphone, RGB Strip | Unbind & Reset ("Unbind an
   picks `night` (found by name in setup). Hold 5 s still switches to stock Stack-chan.
 - Flashed app only at 0x20000 (hash verified). Boot log: "GYM scenes=8 sleep=7", no crash.
 - Repo made public again (user).
+
+## 2026-12-21
+- Idle timeout raised from 20 to 40 min (IDLE_MS in gym.ino).

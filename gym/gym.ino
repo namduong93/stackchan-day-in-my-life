@@ -1,6 +1,6 @@
 // Stack-chan "day in the life" pixel scenes (gym, bus 378, ...). Lives in the spare OTA slot (ota_0).
 // Scenes play one after another. Tap = skip to the next scene. Hold 5 s = reboot back to Stack-chan.
-// Idle mode: no touch for 20 min -> the "night" scene (him asleep) loops, screen dimmed, until the next touch.
+// Idle mode: no touch for 40 min -> the "night" scene (him asleep) loops, screen dimmed, until the next touch.
 // The night scene is never picked by the shuffle; it only plays while idle.
 // All drawing lives in scenes.h, shared with the Mac preview (host/preview_host.cpp + render_preview.py).
 #include <M5Unified.h>
@@ -51,7 +51,7 @@ static void backToStackchan() {
   delay(2000);
 }
 
-static const uint32_t IDLE_MS = 20UL * 60UL * 1000UL;   // no touch for this long -> sleep
+static const uint32_t IDLE_MS = 40UL * 60UL * 1000UL;   // no touch for this long -> sleep
 static const uint8_t BRIGHT = 160, BRIGHT_SLEEP = 50;    // backlight while awake / asleep
 static int sleepScene = -1;                              // index of "night" in SCENES[], found in setup()
 
