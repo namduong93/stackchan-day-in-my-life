@@ -4,8 +4,8 @@ Pixel-art scenes on an M5Stack Stack-chan (CoreS3, ESP32-S3, 320x240 screen). Re
 
 ## Layout
 - `gym/scenes.h`: all scenes. 160x120 grid scaled x2 via `Gfx`/`Grid` (px, box, frame, blob). Floor starts at grid y 100.
-  `SCENES[]` table at the end: gym, bus378, office, lunch, coffee, lightrail, kbbq (indices 0..6).
-- `gym/gym.ino`: runner. Tap = skip, hold 2 s = boot stock Stack-chan (other OTA slot). Smart shuffle in `nextScene()`.
+  `SCENES[]` table at the end: gym, bus378, office, lunch, coffee, lightrail, kbbq, night (indices 0..7).
+- `gym/gym.ino`: runner. Tap = skip, hold 5 s = boot stock Stack-chan (other OTA slot). Smart shuffle in `nextScene()`.
 - `gym/host/preview_host.cpp` + `gym/render_preview.py`: Mac preview from the same scenes.h.
 - `tools/stackchan_ble.py`: head/LED/face over BLE, only while the stock Dance app is open.
 

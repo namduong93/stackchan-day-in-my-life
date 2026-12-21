@@ -1,5 +1,5 @@
 // Stack-chan "day in the life" pixel scenes (gym, bus 378, ...). Lives in the spare OTA slot (ota_0).
-// Scenes play one after another. Tap = skip to the next scene. Hold 2 s = reboot back to Stack-chan.
+// Scenes play one after another. Tap = skip to the next scene. Hold 5 s = reboot back to Stack-chan.
 // All drawing lives in scenes.h, shared with the Mac preview (host/preview_host.cpp + render_preview.py).
 #include <M5Unified.h>
 #include <esp_ota_ops.h>
@@ -84,6 +84,7 @@ void setup() {
 
 void loop() {
   static int scene = nextScene(-1);
+  static const uint32_t HOLD_MS = 5000;  // long press to boot stock Stack-chan
   static uint32_t sceneStart = millis(), pressStart = 0;
   static bool pressing = false, longFired = false;
   const uint32_t now = millis();
@@ -94,15 +95,15 @@ void loop() {
   if (M5.Touch.getDetail().isPressed()) {
     if (!pressing) { pressing = true; pressStart = now; longFired = false; }
     const uint32_t held = now - pressStart;
-    holdPct = held >= 2000 ? 100 : (int)(held / 20);
-    if (held >= 2000 && !longFired) { longFired = true; backToStackchan(); }
+    holdPct = held >= HOLD_MS ? 100 : (int)(held * 100 / HOLD_MS);
+    if (held >= HOLD_MS && !longFired) { longFired = true; backToStackchan(); }
   } else if (pressing) {
     pressing = false;
     if (!longFired && now - pressStart < 600) skip = true;  // tap = next scene
   }
 
   const bool done = SCENES[scene].draw(gfx, now - sceneStart);
-  if (now < 8000) gfx.text("tap: next   hold 2s: Stack-chan", 8, 228, C_TEXT, F_HINT);
+  if (now < 8000) gfx.text("tap: next   hold 5s: Stack-chan", 8, 228, C_TEXT, F_HINT);
   if (holdPct > 0) canvas.fillRect(0, 236, 320 * holdPct / 100, 4, C_SIGNTXT);
   canvas.pushSprite(0, 0);
 

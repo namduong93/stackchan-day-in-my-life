@@ -12,3 +12,7 @@ gym/host/preview_host
 gym/preview/
 __pycache__/
 .DS_Store
+
+# preview contact sheets from render_preview.py
+docs/*_keys.png
+docs/*_strip.png

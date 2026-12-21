@@ -172,3 +172,40 @@ Power Saving | Hardware Test: Microphone, RGB Strip | Unbind & Reset ("Unbind an
 - Commits use the GitHub noreply email (repo-local git config), not the personal one.
 - Head servos: the scenes firmware never drives them. SCS0009 on UART 1 Mbps, TX GPIO6 / RX GPIO7, power via IO expander (register unknown).
   To level the head: hold 2 s -> stock Stack-chan -> Dance app -> `tools/stackchan_ble.py head 0 0`.
+
+## 2026-12-21 — New Mac setup + head level
+- Set up on a second Mac: .venv (esptool 5.7.0, pyserial 3.5, pillow 13.0.0, bleak 3.1.0), arduino-cli 1.6.1 (Homebrew),
+  esp32 core 4.0.0, M5Unified 0.3.1 / M5GFX 0.3.1. Preview and firmware build OK (gym.ino.bin 569 KB). Not flashed from this Mac yet.
+- BLE takes one connection at a time: while another Mac is connected, Stack-chan stops advertising ("StackChan not found").
+- Head level: pitch 0 still looks tilted up on this unit; `stackchan_ble.py head 0 10` looks level.
+- Battery is readable over BLE (standard service 0x180F, char 0x2A19): 96% on 21 Dec.
+- Back to the scenes from stock (USB, no app flash): read otadata (0xd000, 0x2000) into backup/, then
+  `tools/otaslot.py backup/<otadata>.bin 0 backup/<new>.bin` and write it at 0xd000. Done 21 Dec: seqs [3,4] -> seq 5 boots ota_0
+  (ota_0 = the Arduino scenes app, flashed from the other Mac; the new build here was NOT flashed).
+- Idea (not started): use the Si12T head-touch sensor in the scenes firmware (e.g. tap head = skip).
+- 2026-12-21: hold-to-Stack-chan raised from 2 s to 5 s (`HOLD_MS` in gym.ino) so it isn't triggered by accident away from USB
+  (no way back to the scenes without USB). Built OK; NOT flashed yet.
+
+## 2026-12-21 — night scene, afternoon light rail, KBBQ windows, repo private
+- New 8th scene `night` (18 s): bedroom at night, very dim (a `Dim` Gfx wrapper scales every colour and leans it blue;
+  moon, stars, lit city windows, monitor glow, chandelier bulbs and the Zzz are drawn undimmed). Side view:
+  - Bed at the back, long, wooden headboard against the left wall (white mattress, red sheet, blue pillow, white blanket).
+    He lies sideways facing us (front head turned 90° left, top of the head towards the wall, a little off it), eyes
+    shut, smiling, no glasses; Z z z, slow breathing. Blanket drawn per column: highest over his shoulder, then sloping
+    down to his feet (small hip bump). (A pyjama shoulder poking out was tried and rejected: "ugly".)
+  - Desk in front of the bed (`DESK_DY` = 10 rows lower, drawn over the bed but below his face), against the left wall:
+    black top, red edge, two monitors in profile on a wall arm, glasses folded on it, backpack under it; office chair
+    with wheels facing it.
+  - Old-style chandelier with 3 flower (tulip) glass shades, centred in the room: switched off the whole time (user). The bulb glow code stays in tulip() in case.
+  - Big wide window centred on the back wall, just below the chandelier. View: the neighbour's red tiled roof (with a
+    chimney), on the right, about 3/4 of it visible (right end cut off by the frame), a tree on the right behind it, the rest sky with stars + crescent moon (no city); white side-on wardrobe against the right wall with the yellow cabinet
+    (~40 rows tall) built into its lower part (narrower, pushed right against the wall so white shows on its left), also side-on: plain side panel, drawer seams + handles on the front edge.
+  - Monitors switch off at 4.5 s, lights dim at 5 s, shooting star at ~11.6 s.
+- lightrail: own afternoon sky (C_PMSKY/C_PMSKY2), a little dimmer and warmer than the morning sky.
+- kbbq: the back wall is now windows all along (framed top, sill, mullions) with the night city outside; door and menu boards removed.
+- gym: added a mini gym buddy (from a photo the user shared): `gymLifter(..., buddy=true)` drawn through `ScaleGfx`
+  at 1.5 px per unit (3/8 my size), on my left behind me (away from the rack), doing dumbbell curls in time with my
+  press (hip -> chest -> shoulder). His look: short black hair (less than mine, not bald), tiny black in-ear earbuds (no band), thick dark glasses,
+  black Gymshark tee (small white mark), black shorts, grey sneakers, same effort faces (user: no grin).
+- GitHub repo made private.
+- ASan clean (lightrail, kbbq, night). Built OK; NOT flashed yet.
