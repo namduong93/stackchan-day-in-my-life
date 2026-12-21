@@ -209,3 +209,10 @@ Power Saving | Hardware Test: Microphone, RGB Strip | Unbind & Reset ("Unbind an
   black Gymshark tee (small white mark), black shorts, grey sneakers, same effort faces (user: no grin).
 - GitHub repo made private.
 - ASan clean (lightrail, kbbq, night). Built OK; NOT flashed yet.
+
+## 2026-12-21 — idle sleep mode, flashed
+- gym.ino: no touch for 20 min (`IDLE_MS`) -> the `night` scene loops (restarting at T_LIGHTS + 1 s so the monitors
+  stay off), backlight 160 -> 50. Any tap wakes it back to the smart shuffle at full brightness. `nextScene()` never
+  picks `night` (found by name in setup). Hold 5 s still switches to stock Stack-chan.
+- Flashed app only at 0x20000 (hash verified). Boot log: "GYM scenes=8 sleep=7", no crash.
+- Repo made public again (user).

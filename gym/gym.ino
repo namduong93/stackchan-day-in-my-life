@@ -1,10 +1,14 @@
 // Stack-chan "day in the life" pixel scenes (gym, bus 378, ...). Lives in the spare OTA slot (ota_0).
 // Scenes play one after another. Tap = skip to the next scene. Hold 5 s = reboot back to Stack-chan.
+// Idle mode: no touch for 20 min -> the "night" scene (him asleep) loops, screen dimmed, until the next touch.
+// The night scene is never picked by the shuffle; it only plays while idle.
 // All drawing lives in scenes.h, shared with the Mac preview (host/preview_host.cpp + render_preview.py).
 #include <M5Unified.h>
 #include <esp_ota_ops.h>
 #include <esp_rom_sys.h>
 #include "scenes.h"
+
+#include <string.h>
 
 #ifndef GYM_ROTATION
 #define GYM_ROTATION 0  // Stack-chan's screen: rotation 0 = 320x240 the right way up
@@ -47,9 +51,13 @@ static void backToStackchan() {
   delay(2000);
 }
 
+static const uint32_t IDLE_MS = 20UL * 60UL * 1000UL;   // no touch for this long -> sleep
+static const uint8_t BRIGHT = 160, BRIGHT_SLEEP = 50;    // backlight while awake / asleep
+static int sleepScene = -1;                              // index of "night" in SCENES[], found in setup()
+
 // Smart shuffle: a scene that just played sits out for the next NUM_SCENES/2 picks, and among the rest the
 // ones that haven't shown for longest are more likely (weight = rounds since last shown, squared). Random, no
-// quick repeats, and nothing gets forgotten.
+// quick repeats, and nothing gets forgotten. The sleep scene is never picked here.
 static int nextScene(int current) {
   static uint32_t round = 0;
   static uint32_t lastShown[NUM_SCENES];
@@ -61,10 +69,14 @@ static int nextScene(int current) {
   uint32_t w[NUM_SCENES], total = 0;
   for (int i = 0; i < NUM_SCENES; i++) {
     const uint32_t age = round - lastShown[i];
-    w[i] = (i == current || age <= rest) ? 0 : age * age;
+    w[i] = (i == current || i == sleepScene || age <= rest) ? 0 : age * age;
     total += w[i];
   }
-  if (total == 0) return (current + 1) % NUM_SCENES;
+  if (total == 0) {
+    int n = (current + 1) % NUM_SCENES;
+    if (n == sleepScene) n = (n + 1) % NUM_SCENES;
+    return n;
+  }
   uint32_t r = esp_random() % total;
   for (int i = 0; i < NUM_SCENES; i++) { if (r < w[i]) return i; r -= w[i]; }
   return 0;
@@ -74,25 +86,27 @@ void setup() {
   auto cfg = M5.config();
   M5.begin(cfg);
   M5.Display.setRotation(GYM_ROTATION);
-  M5.Display.setBrightness(160);
+  M5.Display.setBrightness(BRIGHT);
+  for (int i = 0; i < NUM_SCENES; i++) if (strcmp(SCENES[i].name, "night") == 0) sleepScene = i;
   canvas.setPsram(true);
   canvas.setColorDepth(16);
   canvas.createSprite(320, 240);
-  esp_rom_printf("GYM scenes=%d rot=%d w=%d h=%d\n", NUM_SCENES, GYM_ROTATION, (int)M5.Display.width(),
-                 (int)M5.Display.height());
+  esp_rom_printf("GYM scenes=%d sleep=%d rot=%d w=%d h=%d\n", NUM_SCENES, sleepScene, GYM_ROTATION,
+                 (int)M5.Display.width(), (int)M5.Display.height());
 }
 
 void loop() {
   static int scene = nextScene(-1);
   static const uint32_t HOLD_MS = 5000;  // long press to boot stock Stack-chan
-  static uint32_t sceneStart = millis(), pressStart = 0;
-  static bool pressing = false, longFired = false;
+  static uint32_t sceneStart = millis(), pressStart = 0, lastTouch = millis();
+  static bool pressing = false, longFired = false, sleeping = false;
   const uint32_t now = millis();
   bool skip = false;
 
   M5.update();
   int holdPct = 0;
   if (M5.Touch.getDetail().isPressed()) {
+    lastTouch = now;
     if (!pressing) { pressing = true; pressStart = now; longFired = false; }
     const uint32_t held = now - pressStart;
     holdPct = held >= HOLD_MS ? 100 : (int)(held * 100 / HOLD_MS);
@@ -107,7 +121,21 @@ void loop() {
   if (holdPct > 0) canvas.fillRect(0, 236, 320 * holdPct / 100, 4, C_SIGNTXT);
   canvas.pushSprite(0, 0);
 
-  if (done || skip) {
+  if (sleeping && skip) {                                  // touched while asleep: wake up, back to the shuffle
+    sleeping = false;
+    M5.Display.setBrightness(BRIGHT);
+    scene = nextScene(scene);
+    sceneStart = millis();
+    esp_rom_printf("GYM wake -> %s\n", SCENES[scene].name);
+  } else if (sleeping && done) {                           // keep sleeping: loop from after the lights went down
+    sceneStart = millis() - night::T_LIGHTS - 1000;
+  } else if (!sleeping && sleepScene >= 0 && now - lastTouch >= IDLE_MS) {
+    sleeping = true;                                       // idle: go to sleep until the next touch
+    M5.Display.setBrightness(BRIGHT_SLEEP);
+    scene = sleepScene;
+    sceneStart = millis();
+    esp_rom_printf("GYM idle -> sleep\n");
+  } else if (done || skip) {
     scene = nextScene(scene);
     sceneStart = millis();
     esp_rom_printf("GYM scene -> %s\n", SCENES[scene].name);
