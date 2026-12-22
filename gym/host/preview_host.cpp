@@ -31,8 +31,10 @@ struct HostGfx : Gfx {
 int main(int argc, char** argv) {
   if (argc < 4) { fprintf(stderr, "usage: %s SCENE STEP_MS OUT\n", argv[0]); return 1; }
   const int idx = atoi(argv[1]), step = atoi(argv[2]);
+  const bool re = idx >= 100;                     // 100+ = reactions
+  if (idx < 0 || (re ? idx - 100 >= NUM_REACTS : idx >= NUM_SCENES) || step <= 0) { fprintf(stderr, "no scene %d\n", idx); return 2; }
   const std::string out = argv[3];
-  const Scene& sc = SCENES[idx];
+  const Scene& sc = re ? REACTS[idx - 100] : SCENES[idx];
   static HostGfx g;
   int n = 0;
   for (uint32_t t = 0;; t += step, n++) {
@@ -41,7 +43,7 @@ int main(int argc, char** argv) {
     g.txt = fopen(p, "w");
     g.ntext = 0;
     for (auto& px : g.fb) px = 0;
-    bool done = sc.draw(g, t);
+    bool done = sc.draw(g, t) || t >= sc.lenMs;   // reactions loop forever: one loop is enough
     fclose(g.txt);
     snprintf(p, sizeof p, "%s/f%04d.rgb", out.c_str(), n);
     FILE* f = fopen(p, "wb");

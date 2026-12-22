@@ -219,3 +219,40 @@ Power Saving | Hardware Test: Microphone, RGB Strip | Unbind & Reset ("Unbind an
 
 ## 2026-12-21
 - Idle timeout raised from 20 to 40 min (IDLE_MS in gym.ino).
+- New scene `team` (index 8, 41.5 s, user OK'd a longer one): the three of us at one long yellow desk, from behind.
+  Me (left, aisle side; dual monitors on an arm: music + Claude Code chat, tiny Stack-chan, white drawer cabinet,
+  Claude crab that runs while Claude generates and looks up while I type), Rusty/Creatorverse (middle, one monitor),
+  Geoff (right, against the side wall; monitor, open MacBook on a raised stand, robot pot with ivy). Far wall pushed back:
+  two rows of other desks, aisle running back into an open area, two light-yellow meeting rooms (right one smaller,
+  white strip between). Story: my red "!?" -> scoot over on the chair -> chat -> back; Geoff's red "?" (Rusty and I
+  glance) -> I walk over -> chat -> back; Tom (slicked grey hair, white-rim glasses, patterned cream shirt, jeans) walks
+  in, both arms up "yayyy", Rusty and I watch; Ben (wavy hair, moustache, plain shirt, shorts, lanyard + card) stops
+  with a fries bubble, Geoff and Rusty answer, the three walk out in a line. Lane walkers drawn 7/6 size.
+- Sleep backlight 50 -> 140: night scene + low backlight looked black on the real screen.
+- Flashed app only at 0x20000 (hash verified). Boot log: "GYM scenes=9 sleep=7", no crash.
+- 2026-12-22: Office too bright: backlight awake 160 -> 80 -> 150 (user pick), asleep 140 -> 115 (tried 100 and 60; 60 too dark).
+  Double-tap = sleep now (a tap that wakes him never counts toward a double-tap).
+  Tried a USB-serial "s" = sleep command from the Mac: the robot boots and prints fine but never received the bytes
+  (HWCDC Serial.read stayed empty, also with Serial.begin and DTR set; robot is on a Wavlink dock). Removed for now.
+- 2026-12-22: Hold = fast-forward 4x (after 0.6 s, until release; 5 s still boots stock). Scene clock is now sceneT, advanced per frame.
+- 2026-12-22: Scenes longer (user: "so it doesn't keep blinking"), gym unchanged. New `Slow` windows in scenes.h:
+  the story clock runs k10/10 slower in calm parts, little repeating motions (typing, legs, blinks, phone feed,
+  steam, crab legs) use the real clock `RT`. Lengths: bus 26.2, office 35.6, lunch 29.8, coffee 29.8,
+  light rail 29.5 (lake walk 3.6 -> 19 s window), kbbq 29.3, team 59 s. Exact-loop search found few seamless
+  loops (scenes keep progressing), hence the slow-clock approach.
+- 2026-12-22: Phone remote. User asked for an Android app (next/back/fast/pick scene, mirror the screen, battery).
+  Chose BLE over Wi-Fi/USB with the user; security rule updated: no Wi-Fi, BLE only for our own remote.
+  Firmware: ESP32 Arduino core 4.0 `BLE.h` API, name "Stack-chan Day", random 6-digit passkey shown on screen per
+  pairing (DisplayOnly, bond + MITM + Secure Connections, force auth), CMD/STATE need authenticated permissions and
+  onWrite also checks conn.isAuthenticated(). App: android/ (Java BLE + WebView page, no INTERNET permission, page
+  can't navigate away). Mirror = phone plays the same frames (exported from scenes.h, 10 fps WebP) synced to the
+  scene time Stack-chan notifies every 300 ms. Hold-to-Stack-chan 5 s -> 10 s. App size grows by ~1/3 (BLE stack).
+
+## 2026-12-22: face-only reactions, head only from the Head tab, camera
+- Reactions redone as face-only, black and white (like the ivy pod): eyes, mouth, glasses or headphones on some.
+  12 s calm loops that stay on until a tap, Next/Back, a scene pick or sleep. Head pats still show a happy one.
+- Reactions and pats no longer move the head or change the LEDs; no head move at boot. The head moves only from the
+  phone's Head tab ('h' look, 'g' gesture).
+- Camera (gym/cam.h, GC0308): off until the phone asks ('c' 1/0), red dot on screen while on, JPEG chunks over the
+  CAM notify characteristic. Off on disconnect. It shares the internal I2C bus (In_I2C released around init).
+- App: Reactions / Head / Camera / More tabs (message, LED colour, brightness, pat count). make_frames.py skips unchanged scenes.

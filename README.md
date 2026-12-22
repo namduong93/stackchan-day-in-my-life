@@ -3,7 +3,7 @@
 ![Seven pixel-art scenes](docs/hero.png)
 
 Custom firmware for the **M5Stack Stack-chan** (CoreS3, ESP32-S3) that turns its screen into a little
-pixel-art diary: eight animated scenes from my day in Sydney, played in a smart shuffle.
+pixel-art diary: nine animated scenes from my day in Sydney, played in a smart shuffle.
 Everything is drawn in code (no image files) and it runs on its own: no Wi-Fi, no Bluetooth, just battery or USB power.
 
 Built together with [Claude Code](https://claude.com/claude-code). The full working log is in [NOTES.md](NOTES.md).
@@ -12,10 +12,11 @@ Built together with [Claude Code](https://claude.com/claude-code). The full work
 
 | | |
 |---|---|
-| **Gym** (15 s) — six slow reps at the gym with a mini gym buddy curling dumbbells alongside, sweat drops and a breath puff at lockout<br>![gym](docs/gym.gif) | **Bus 378** (15 s) — waiting by the kerb, the 378 rolls in, tap on and board<br>![bus](docs/bus378.gif) |
-| **Office** (20 s) — prompting Claude Code on two monitors while the Claude crab runs around the desk<br>![office](docs/office.gif) | **Lunch** (20 s) — xôi from the café counter, eaten at the steel tables outside<br>![lunch](docs/lunch.gif) |
-| **Coffee** (20 s) — coffee run with colleagues: order, tap phones, wait under the tree, the shop fox wakes up<br>![coffee](docs/coffee.gif) | **Light rail** (19.5 s) — skip the bus, walk with a colleague past the harbour in the afternoon light, catch the red tram home<br>![lightrail](docs/lightrail.gif) |
-| **Korean BBQ** (20 s) — round table with friends by the night windows, grill the meat, kampai!<br>![kbbq](docs/kbbq.gif) | **Night** (18 s) — asleep in the dim moonlit bedroom, Z z z, the monitors go to sleep, a shooting star<br>![night](docs/night.gif) |
+| **Gym** (15 s) — six slow reps at the gym with a mini gym buddy curling dumbbells alongside, sweat drops and a breath puff at lockout<br>![gym](docs/gym.gif) | **Bus 378** (26 s) — waiting by the kerb, the 378 rolls in, tap on and board<br>![bus](docs/bus378.gif) |
+| **Office** (35.5 s) — prompting Claude Code on two monitors while the Claude crab runs around the desk<br>![office](docs/office.gif) | **Lunch** (30 s) — xôi from the café counter, eaten at the steel tables outside<br>![lunch](docs/lunch.gif) |
+| **Coffee** (30 s) — coffee run with colleagues: order, tap phones, wait under the tree, the shop fox wakes up<br>![coffee](docs/coffee.gif) | **Light rail** (29.5 s) — skip the bus, walk with a colleague past the harbour in the afternoon light, catch the red tram home<br>![lightrail](docs/lightrail.gif) |
+| **Korean BBQ** (29 s) — round table with friends by the night windows, grill the meat, kampai!<br>![kbbq](docs/kbbq.gif) | **Night** (18 s) — asleep in the dim moonlit bedroom, Z z z, the monitors go to sleep, a shooting star<br>![night](docs/night.gif) |
+| **Team** (59 s) — our desk row from behind: I scoot over to Geoff on my chair, he asks back, Tom drops by (yayyy), Ben comes for fries and they all head out<br>![team](docs/team.gif) | |
 
 ## On the robot
 
@@ -42,7 +43,7 @@ Needs [arduino-cli](https://arduino.github.io/arduino-cli/) with the ESP32 core,
 ```sh
 python3 -m venv .venv && .venv/bin/pip install esptool pyserial pillow bleak
 
-# Mac preview (scene index 0..7 → docs/<name>.gif)
+# Mac preview (scene index 0..8 → docs/<name>.gif)
 clang++ -std=c++17 -O2 -Wall -o gym/host/preview_host gym/host/preview_host.cpp
 .venv/bin/python gym/render_preview.py 6 docs 100
 

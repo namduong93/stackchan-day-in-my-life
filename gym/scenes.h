@@ -119,6 +119,28 @@ static inline void sharedFloor(Gfx& g) {
   for (int x = 0; x < 320; x += 24) g.fillRect(x, FLOOR_Y, 2, 240 - FLOOR_Y, C_PATH2);
 }
 
+// =================================================================== slow stretches
+// Calm parts of a scene (waiting, coding, eating, chatting) play slower so the screen isn't always busy.
+// The story clock t runs k10/10 times slower inside each Slow window; RT is the real time since the scene
+// started, used for little repeating motions (typing hands, legs, blinks, phone feed) so those keep their speed.
+static uint32_t RT = 0;
+struct Slow { uint32_t a, b, k10; };   // story time [a, b) takes (b - a) * k10 / 10 ms
+template <size_t N> static uint32_t storyT(uint32_t rt, const Slow (&s)[N]) {
+  uint32_t off = 0;                    // extra real time used by the windows already passed
+  for (size_t i = 0; i < N; i++) {
+    if (rt < s[i].a + off) break;
+    const uint32_t len = (s[i].b - s[i].a) * s[i].k10 / 10;
+    if (rt < s[i].a + off + len) return s[i].a + (rt - s[i].a - off) * 10 / s[i].k10;
+    off += len - (s[i].b - s[i].a);
+  }
+  return rt - off;
+}
+template <size_t N> static constexpr uint32_t slowLen(uint32_t len, const Slow (&s)[N]) {
+  uint32_t l = len;
+  for (size_t i = 0; i < N; i++) l += (s[i].b - s[i].a) * s[i].k10 / 10 - (s[i].b - s[i].a);
+  return l;
+}
+
 // =================================================================== GYM (80x60 grid, 4 px)
 // 6 slow reps of overhead press, then a short hold. 15 s.
 // Every scene is exactly SCENE_MS long, so they all feel the same length.
@@ -255,6 +277,7 @@ struct ScaleGfx : Gfx {
 
 // returns true when the scene is finished
 static bool sceneGym(Gfx& g, uint32_t ms) {
+  RT = ms;
   static const int seq[] = {0, 0, 1, 2, 2, 1};
   Grid G(g, 4);
   const uint32_t maxFrame = GYM_REPS * 6;  // after this: rack the bar and hold
@@ -475,7 +498,10 @@ static void drawMeBack(Grid& G, int cx, int feet, int phase, bool tapLeft = fals
 
 static const uint32_t BUS_LEN_MS = bus::T_END;
 
-static bool sceneBus(Gfx& g, uint32_t t) {
+static constexpr Slow BUS_SLOW[] = {{0, 3600, 41}};   // waiting at the stop
+static bool sceneBus(Gfx& g, uint32_t rt) {
+  RT = rt;
+  const uint32_t t = storyT(rt, BUS_SLOW);
   using namespace bus;
   Grid G(g, 2);
   scenery(G);
@@ -495,9 +521,9 @@ static bool sceneBus(Gfx& g, uint32_t t) {
   // him
   if (t < T_TURN) {                                         // side-on, facing right where the bus comes from
     int pose = 0;
-    const uint32_t c = t % 3600;
+    const uint32_t c = RT % 3600;
     if (t < T_ARRIVE && c >= 1200 && c < 2600) pose = 3;   // checking the phone (Canyon)
-    else if (t < T_ARRIVE) pose = ((t / 500) % 4 == 0) ? 1 : 0;
+    else if (t < T_ARRIVE) pose = ((RT / 500) % 4 == 0) ? 1 : 0;
     drawMeSide(G, WAIT_X, FEET, +1, pose, false);
   } else if (t < T_UP) {                                    // turned around: walk to the door and step up
     const int cx = lerpi(WAIT_X, DOOR_CX, t - T_TURN, T_UP - T_TURN);
@@ -616,7 +642,7 @@ static void neonSign(Grid& G, uint32_t t) {
       x += (w + 1) * P;
     }
   }
-  const int head = (int)((t / 28) % (uint32_t)(N + 20));   // pulse runs through, short rest, again
+  const int head = (int)((RT / 28) % (uint32_t)(N + 20));   // pulse runs through, short rest, again
   for (int pass = 0; pass < 3; pass++)                    // 0 glow, 1 tube, 2 bright core
     for (int i = 0; i < N; i++) {
       const int qx = cx_[i], qy = cy_[i], d = head - i;     // d: how far behind the pulse head
@@ -718,7 +744,7 @@ static void chat(Grid& G, uint32_t t) {
       G.px(x - 1, y - 1, M_W - 4, 3, C_PROMPTBG);
       if (c.kind == 0) G.px(x, y, 1, 1, C_K4);
       G.px(x + 2, y, ww, 1, C_TEXT);
-      if (c.shown >= 0 && (t / 250) % 2) G.px(x + 2 + ww, y - 1, 1, 3, C_TEXT);  // cursor while typing
+      if (c.shown >= 0 && (RT / 250) % 2) G.px(x + 2 + ww, y - 1, 1, 3, C_TEXT);  // cursor while typing
     } else if (c.kind == 4) {
       if (c.id == 0 || i == first) welcomeBox(G, x - 1, y - 1 - 3 * c.id);
     } else if (c.kind == 3) {
@@ -811,7 +837,7 @@ static void me(Grid& G, int arms, uint32_t t) {
     G.box(cx + 3, shirtTop + 4, 5, 3, C_BODY);             // upper arm
     G.box(cx + 5, shirtTop, 3, 7, C_BODY);                 // forearm up
     canyonPhone(G, cx + 9, shirtTop - 6, 4, 8);            // phone, held out in front of his face
-    G.px(cx + 10, shirtTop - 5 + (int)((t / 140) % 5), 2, 1, C_TEXT);  // scrolling feed
+    G.px(cx + 10, shirtTop - 5 + (int)((RT / 140) % 5), 2, 1, C_TEXT);  // scrolling feed
     G.box(cx + 6, shirtTop - 2, 4, 4, C_BODY);             // hand gripping the side of the phone
   } else {
     G.box(cx + 3, shirtTop + 4, 6, 3, C_BODY);             // upper arm to the elbow
@@ -819,7 +845,7 @@ static void me(Grid& G, int arms, uint32_t t) {
       G.box(cx + 8, DESK_Y - 11, 3, 8, C_BODY);
       G.box(cx + 9, DESK_Y - 12, 4, 3, C_BODY);
     } else {
-      const int hy = DESK_Y - 5 + (arms == 0 ? (int)((t / 110) % 2) : 1);
+      const int hy = DESK_Y - 5 + (arms == 0 ? (int)((RT / 110) % 2) : 1);
       G.box(cx + 8, hy, 8, 3, C_BODY);                     // forearm + hand on the keys
     }
   }
@@ -837,7 +863,10 @@ static void clawd(Grid& G, int x, int y, int dir, int step, bool look) {
 }
 }  // namespace office
 
-static bool sceneOffice(Gfx& g, uint32_t t) {
+static constexpr Slow OFFICE_SLOW[] = {{0, 2500, 15}, {2900, 6900, 21}, {7300, 8500, 15}, {8900, 12900, 21}, {13300, 14300, 15}, {14700, 18700, 21}};   // typing prompts, Claude working
+static bool sceneOffice(Gfx& g, uint32_t rt) {
+  RT = rt;
+  const uint32_t t = storyT(rt, OFFICE_SLOW);
   using namespace office;
   Grid G(g, 2);
   room(G);
@@ -873,7 +902,7 @@ static bool sceneOffice(Gfx& g, uint32_t t) {
   const int lap = (int)(w / 30) % (2 * span);             // back and forth along the desk
   const int x = lap < span ? X0 + lap : X1 - (lap - span);
   const bool run = working(t);
-  office::clawd(G, x, RISER_Y, lap < span ? +1 : -1, run ? (int)((t / 90) % 2) : 0, !run);
+  office::clawd(G, x, RISER_Y, lap < span ? +1 : -1, run ? (int)((RT / 90) % 2) : 0, !run);
   return t >= OFFICE_MS;
 }
 
@@ -1022,7 +1051,7 @@ static void scenery(Grid& G, uint32_t t) {
   G.px(0, 70, 12, FLOOR - 70, C_COUNTER2);
   G.box(2, 60, 9, 10, C_STEELP);
   G.px(1, 59, 11, 2, C_STEELP2);
-  const int s = (int)((t / 300) % 3);
+  const int s = (int)((RT / 300) % 3);
   G.px(4 + s, 55 - s, 2, 2, C_STEAM); G.px(7 - s, 52 - s, 2, 2, C_STEAM);
   // side wall with the door (open glass door)
   G.px(CAFE_R, 30, 6, 30, C_CAFEWALL2);
@@ -1060,7 +1089,7 @@ static void girl(Grid& G, int cx, int dir, bool holdingBowl, bool scoop, uint32_
     G.box(FX(1, 7), top + 5, 7, 3, C_BODY);
     bowl(G, FX(6, 7), top + 1);
   } else if (scoop) {
-    const int up = (int)((t / 200) % 2);
+    const int up = (int)((RT / 200) % 2);
     G.box(FX(1, 7), top + 3 - up * 2, 7, 3, C_BODY);
   } else {
     G.box(FX(-2, 4), top + 2, 4, 9, C_GIRLTOP);
@@ -1104,7 +1133,7 @@ static void sitter(Grid& G, int cx, int mode, uint32_t t) {
   G.box(cx + 5, SEAT - 1, 5, FLOOR - 2 - SEAT + 1, C_TROUSER);
   G.box(cx + 4, FLOOR - 3, 8, 3, C_SHOE);
   G.g.fillRect(G.sx(cx + 8), G.sy(FLOOR - 2), 2, 2, C_SHOE2);
-  const int shirtTop = SEAT - 15, bob = (mode == 2) ? (int)((t / 160) % 2) : 0, headTop = shirtTop - 12 + bob;
+  const int shirtTop = SEAT - 15, bob = (mode == 2) ? (int)((RT / 160) % 2) : 0, headTop = shirtTop - 12 + bob;
   G.box(cx - 5, shirtTop, 10, 12, C_TEEG);
   G.px(cx - 4, shirtTop + 9, 8, 2, C_TEEG2);
   bus::sideHead(G, cx, headTop, +1, mode == 0 || mode == 3, false);
@@ -1126,7 +1155,10 @@ static void sitter(Grid& G, int cx, int mode, uint32_t t) {
 }
 }  // namespace lunch
 
-static bool sceneLunch(Gfx& g, uint32_t t) {
+static constexpr Slow LUNCH_SLOW[] = {{12000, 19000, 24}};   // eating
+static bool sceneLunch(Gfx& g, uint32_t rt) {
+  RT = rt;
+  const uint32_t t = storyT(rt, LUNCH_SLOW);
   using namespace lunch;
   Grid G(g, 2);
   scenery(G, t);
@@ -1201,11 +1233,12 @@ static constexpr uint16_t C_QBF = RGB(126, 84, 54), C_QBF2 = RGB(100, 64, 40), C
     C_SALMON = RGB(244, 150, 128), C_SALMON2 = RGB(222, 126, 106), C_SLATE = RGB(78, 84, 100), C_SLATE2 = RGB(60, 64, 78),
     C_CROP = RGB(150, 130, 104), C_CROP2 = RGB(176, 166, 150), C_STUBBLE = RGB(196, 178, 160),
     C_SHAVE = RGB(96, 96, 104), C_CAP = RGB(30, 30, 36),
-    C_SHORTW = RGB(246, 246, 242), C_SHORTW2 = RGB(214, 214, 208);
+    C_SHORTW = RGB(246, 246, 242), C_SHORTW2 = RGB(214, 214, 208),
+    C_SLICK = RGB(178, 174, 168), C_SLICK2 = RGB(140, 136, 130), C_WAVY = RGB(86, 60, 40), C_WAVY2 = RGB(64, 44, 30);
 
 static const int FLOOR = 100, LEDGE_Y = 80;
 enum { HAIR_ME = 0, HAIR_GREY = 1, HAIR_DARK = 2, HAIR_CROP = 3, HAIR_LONG = 4, HAIR_FRINGE = 5, HAIR_TWOBLOCK = 6,
-       HAIR_CAP = 7 };
+       HAIR_CAP = 7, HAIR_SLICK = 8, HAIR_WAVY = 9 };
 enum { CUP_MOCHA = 0, CUP_LONGBLACK = 1, CUP_ESPRESSO = 2 };
 struct Person {
   int legs, torso, bodyW, hair; bool glasses; int logo, cup, phone; bool watch;  // phone 0 Canyon, 1 black, 2 light green
@@ -1305,7 +1338,7 @@ static void scenery(Grid& G, uint32_t t) {
   {                                                        // the fox naps; wakes when the barista calls, watches us at the hatch
     const bool watch = (t >= 2600 && t < T_TOBENCH + 600) || (t >= T_UP && t < T_LEAVE + 700);
     const bool awake = watch || (t >= T_CALL && t < T_UP);
-    const bool blink = awake && (t % 2400) < 140;
+    const bool blink = awake && (RT % 2400) < 140;
     if (!awake || blink) {
       G.px(120, 48, 2, 1, C_EYE); G.px(124, 48, 2, 1, C_EYE);
       if (!awake) {                                           // little "z" drifting up
@@ -1393,6 +1426,17 @@ static void sideHeadP(Grid& G, const Person& p, int cx, int headTop, int dir, bo
     G.px(FX(-7, 16), headTop - 3, 16, 5, C_HAIR);
     G.px(FX(3, 5), headTop + 1, 5, 2, C_HAIR);
     G.px(FX(-8, 5), headTop + 2, 5, 5, C_SHAVE);
+  } else if (p.hair == HAIR_SLICK) {                  // grey hair slicked straight back, clean-shaven
+    G.px(FX(-7, 14), headTop - 2, 14, 4, C_SLICK);
+    G.px(FX(-8, 5), headTop + 1, 5, 6, C_SLICK);
+    G.px(FX(-5, 9), headTop - 1, 9, 1, C_SLICK2);
+  } else if (p.hair == HAIR_WAVY) {                   // brown wavy hair over the ears, moustache + stubble
+    G.px(FX(-8, 16), headTop - 2, 16, 5, C_WAVY);
+    G.px(FX(-9, 7), headTop + 1, 7, 10, C_WAVY);
+    G.px(FX(3, 5), headTop + 2, 5, 2, C_WAVY);
+    G.px(FX(-7, 2), headTop + 9, 2, 3, C_WAVY2);
+    G.px(FX(1, 7), headTop + 10, 7, 3, C_STUBBLE);
+    G.px(FX(3, 5), headTop + 10, 5, 1, C_WAVY2);
   } else if (p.hair == HAIR_CAP) {                    // black cap, brim forward
     G.px(FX(-8, 16), headTop - 2, 16, 5, C_CAP);
     G.px(FX(7, 6), headTop + 2, 6, 1, C_CAP);
@@ -1413,7 +1457,12 @@ static void sideHeadP(Grid& G, const Person& p, int cx, int headTop, int dir, bo
   }
   G.blob(FX(-4, 4), headTop + 6, 4, 5, C_BODY, C_OUT);   // ear
   const int ey = headTop + 7;
-  if (p.glasses) { G.frame(FX(2, 5), ey - 2, 5, 5, C_OUT); G.px(FX(0, 2), ey - 1, 2, 1, C_OUT); }
+  if (p.glasses && p.hair == HAIR_SLICK) {                // white-rimmed glasses, light grey edge
+    Gfx& g = G.g;
+    const int X0 = G.sx(FX(2, 5)), Y0 = G.sy(ey - 2), T = G.sx(FX(0, 2));
+    g.fillRect(X0, Y0, 10, 10, C_SHADE); g.fillRect(X0 + 1, Y0 + 1, 8, 8, C_TEXT); g.fillRect(X0 + 3, Y0 + 3, 4, 4, C_BODY);
+    g.fillRect(T, Y0 + 2, 4, 3, C_SHADE); g.fillRect(T, Y0 + 3, 4, 1, C_TEXT);
+  } else if (p.glasses) { G.frame(FX(2, 5), ey - 2, 5, 5, C_OUT); G.px(FX(0, 2), ey - 1, 2, 1, C_OUT); }
   G.px(FX(4, 2), ey - 1 + (down ? 2 : 1), 2, 2, C_EYE);
   G.px(FX(5, 2), ey + 5, 2, 1, C_EYE);
 }
@@ -1442,7 +1491,25 @@ static void walker(Grid& G, const Person& p, int cx, int dir, int pose, int hold
   const int bw = p.bodyW;
   G.box(FX(-bw / 2, bw), shirtTop, bw, p.torso, p.shirt);
   G.px(FX(-bw / 2 + 1, bw - 2), shirtTop + p.torso - 3, bw - 2, 2, p.shirt2);
-  if (p.logo) logo(G, G.sx(FX(0, 5)), G.sy(shirtTop + 4), p.logo);   // logo on the chest, side-on
+  if (p.logo == 4) {                                       // patterned shirt: little dark marks all over
+    for (int yy = G.sy(shirtTop + 1) + 2; yy < G.sy(shirtTop + p.torso - 1); yy += 4)
+      for (int xx = G.sx(FX(-bw / 2, bw)) + 3 + (yy / 4) % 2 * 2; xx < G.sx(FX(-bw / 2, bw) + bw) - 2; xx += 4)
+        G.g.fillRect(xx, yy, 1, 2, C_OUT);
+  } else if (p.logo == 5) {                                // lanyard round the neck with an access card
+    const int nx = G.sx(FX(1, 1)), ny = G.sy(shirtTop);
+    G.g.fillRect(nx, ny, 2, 12, C_BUSBLUE);
+    const int cx0 = G.sx(FX(1, 4)), cy0 = ny + 12;
+    G.g.fillRect(cx0 - 1, cy0 - 1, 9, 12, C_OUT); G.g.fillRect(cx0, cy0, 7, 10, C_TEXT);
+    G.g.fillRect(cx0, cy0, 7, 3, C_BUSBLUE); G.g.fillRect(cx0 + 2, cy0 + 5, 3, 3, C_TEE_BRN);
+  } else if (p.logo) logo(G, G.sx(FX(0, 5)), G.sy(shirtTop + 4), p.logo);   // logo on the chest, side-on
+  if (hold == 3 || hold == 4) {                            // "yayyy": both arms pumped up above his head, in a V
+    const int up = hold == 4 ? 3 : 0;
+    G.box(FX(-9, 4), headTop - 8 - up, 4, shirtTop + 5 - (headTop - 8 - up), C_BODY);   // far arm, leaning back
+    G.box(FX(-10, 6), headTop - 12 - up, 6, 5, C_BODY);
+    G.box(FX(2, 4), headTop - 9 - up, 4, shirtTop + 5 - (headTop - 9 - up), C_BODY);    // near arm, leaning forward
+    G.box(FX(1, 6), headTop - 13 - up, 6, 5, C_BODY);
+    if (p.watch) G.px(FX(2, 4), headTop - 7 - up, 4, 1, C_OUT);
+  }
   sideHeadP(G, p, cx, headTop, dir, hold == 2);
   const int armL = p.torso - 4;
   if (hold == 1) {                                         // phone held out to the reader
@@ -1451,6 +1518,8 @@ static void walker(Grid& G, const Person& p, int cx, int dir, int pose, int hold
     if (p.phone == 0) canyonPhone(G, FX(8, 3), shirtTop - 1, 3, 6);
     else if (p.phone == 2) { G.px(FX(8, 3), shirtTop - 1, 3, 6, C_PIXGREEN2); G.px(FX(9, 1), shirtTop, 1, 4, C_PIXGREEN); }
     else G.box(FX(8, 3), shirtTop - 1, 3, 6, C_OUT);
+  } else if (hold == 3 || hold == 4) {                     // arm already drawn up behind the head: just the sleeve
+    G.box(FX(-3, 6), shirtTop + 1, 6, 4, p.shirt);
   } else if (hold == 2) {                                  // coffee in hand
     G.box(FX(-2, 4), shirtTop + 1, 4, 4, p.shirt);
     G.box(FX(1, 6), shirtTop + 5, 6, 3, C_BODY);
@@ -1505,7 +1574,10 @@ static void dots(Grid& G, int x, int y, uint32_t t) {
 }
 }  // namespace coffee
 
-static bool sceneCoffee(Gfx& g, uint32_t t) {
+static constexpr Slow COFFEE_SLOW[] = {{3600, 5800, 15}, {8200, 14400, 24}};   // ordering, chatting on the bench
+static bool sceneCoffee(Gfx& g, uint32_t rt) {
+  RT = rt;
+  const uint32_t t = storyT(rt, COFFEE_SLOW);
   using namespace coffee;
   Grid G(g, 2);
   scenery(G, t);
@@ -1574,7 +1646,7 @@ static constexpr uint16_t C_TRAM = RGB(214, 30, 40), C_TRAM2 = RGB(170, 20, 30),
 static const Person HIM = {16, 12, 11, coffee::HAIR_CROP, false, 3, 0, 1, false,
                            C_GREENTEE, C_GREENTEE2, C_JEANS, C_JEANS2, coffee::C_SHOEDK, false};
 static const int FLOOR = 100;
-static const uint32_t LR_MS = 19500, A_END = 3600, B_END = 9000, C_END = 13600;
+static const uint32_t LR_MS = 29500, A_END = 3600, B_END = 19000, C_END = 23600;   // lake walk 15.4 s
 
 // me: dark blue tee + black shorts (backpack, headphones as usual)
 static void me(Grid& G, int x, int dir, int pose) {
@@ -1786,6 +1858,7 @@ static void shotOff(Grid& G, uint32_t v) {
 }  // namespace lightrail
 
 static bool sceneLightRail(Gfx& g, uint32_t t) {
+  RT = t;
   using namespace lightrail;
   Grid G(g, 2);
   if (t < A_END) shotStop(G, t);
@@ -1938,7 +2011,7 @@ static void sideHands(Grid& G, const Person& p, int cx, int dir, int state, uint
   auto FX = [&](int dx, int w) { return dir > 0 ? cx + dx : cx - dx - w; };
   if (state == 1) {                                                // tongs reaching the grill
     G.box(FX(-2, 4), 64, 4, 5, p.shirt); G.box(FX(1, 10), 68, 10, 3, C_BODY);
-    const int jig = (int)((t / 200) % 2);
+    const int jig = (int)((RT / 200) % 2);
     G.px(FX(10, 22), 68 + jig, 22, 1, C_STEEL2); G.px(FX(10, 22), 70 + jig, 22, 1, C_STEEL);
   } else if (state == 2) {                                         // mug up toward the middle
     const int lift = t >= T_CLINK - 300 && t < T_CLINK + 200 ? 2 : 0;
@@ -1967,14 +2040,14 @@ static void table(Grid& G) {
 static void grill(Grid& G, uint32_t t) {
   const bool on = t >= T_GRILL - 600;
   G.px(GX - 15, 72, 30, 6, C_OUT);
-  G.px(GX - 14, 73, 28, 4, on ? (((t / 160) % 2) ? C_COAL : C_COAL2) : C_STEEL2);
+  G.px(GX - 14, 73, 28, 4, on ? (((RT / 160) % 2) ? C_COAL : C_COAL2) : C_STEEL2);
   for (int x = GX - 13; x < GX + 13; x += 3) G.px(x, 73, 1, 4, C_OUT);
   G.px(GX - 16, 71, 32, 2, C_STEEL); G.px(GX - 16, 78, 32, 1, C_STEEL2);
   if (t >= T_GRILL && t < T_DRINK + 1600) {
     const int k = clampi((int)(t - T_GRILL) * 100 / (int)(T_COOKED - T_GRILL), 0, 100);
     const bool flip = ((t - T_GRILL) / 1200) % 2;
     for (int i = 0; i < 4; i++) {
-      const int mx = GX - 13 + i * 7, my = 69 - (flip && ((t / 120) % 4 == i) ? 1 : 0);
+      const int mx = GX - 13 + i * 7, my = 69 - (flip && ((RT / 120) % 4 == i) ? 1 : 0);
       G.px(mx, my, 6, 3, k < 50 ? C_RAW : C_COOK2);
       G.px(mx, my + (flip ? 2 : 0), 6, 1, k < 80 ? C_RAW2 : C_COOK);
       if (k > 30) G.px(mx + 1 + i % 2, my + 1, 1, 1, C_COOK);
@@ -1983,7 +2056,7 @@ static void grill(Grid& G, uint32_t t) {
       const int ph = (int)((t / 70 + s2 * 9) % 36);
       G.px(GX - 6 + s2 * 4 + ((ph / 6) % 2), 66 - ph / 2, 3 - ph / 18, 2, (s2 % 2) ? C_SMOKE : C_SMOKE2);
     }
-    if ((t / 90) % 3 == 0) G.px(GX - 10 + (int)(t % 20), 68, 1, 1, C_COAL2);
+    if ((RT / 90) % 3 == 0) G.px(GX - 10 + (int)(RT % 20), 68, 1, 1, C_COAL2);
   }
 }
 
@@ -2006,7 +2079,10 @@ static void burst(Grid& G, int cx, int cy) {
 }
 }  // namespace kbbq
 
-static bool sceneKbbq(Gfx& g, uint32_t t) {
+static constexpr Slow KBBQ_SLOW[] = {{9300, 12600, 26}, {16000, 20000, 20}};   // grilling, drinking
+static bool sceneKbbq(Gfx& g, uint32_t rt) {
+  RT = rt;
+  const uint32_t t = storyT(rt, KBBQ_SLOW);
   using namespace kbbq;
   Grid G(g, 2);
   room(G, t);
@@ -2286,6 +2362,7 @@ static void zee(Grid& R, int x, int y, int n, uint16_t c) {
 }  // namespace night
 
 static bool sceneNight(Gfx& g, uint32_t t) {
+  RT = t;
   using namespace night;
   const int k = t < T_LIGHTS ? 60 : lerpi(60, 42, (int)(t - T_LIGHTS), 500);   // very dim, then dimmer
   Dim dg(g, k);
@@ -2315,16 +2392,621 @@ static bool sceneNight(Gfx& g, uint32_t t) {
   return t >= NIGHT_MS;
 }
 
+
+// =================================================================== TEAM: the three of us at our desks, seen from behind
+// Same people as the coffee run: me (left, dual monitors on an arm), the Creatorverse guy (middle, one
+// monitor on the desk), Geoff (right, one monitor, laptop closed in a vertical stand, keyboard + mouse,
+// tiny robot planter with ivy).
+namespace team {
+using namespace office;
+using coffee::Person;
+static constexpr uint16_t C_TDESK = RGB(244, 204, 92), C_TDESK2 = RGB(204, 160, 56), C_DASH = RGB(30, 26, 44),
+    C_IVY = RGB(70, 150, 70), C_IVY2 = RGB(44, 110, 52), C_POD = RGB(236, 238, 242), C_POD2 = RGB(196, 200, 208),
+    C_KEYB = RGB(60, 62, 70), C_TWALL = RGB(242, 242, 238), C_TWALL2 = RGB(222, 222, 216),
+    C_MRWALL = RGB(252, 247, 218), C_MRWALL2 = RGB(236, 226, 180), C_DOC = RGB(236, 238, 242), C_DOCL = RGB(150, 156, 170);
+static const int FLOOR = 100, DESK_Y = 72, SEAT = 86;
+static const int ME_X = 34, RU_X = 83, GE_X = 125, DESK_X0 = 6, WALL_X = 154;
+// visitors (tall like the other colleagues); Tom has white-rimmed glasses, Ben none
+static const Person TOM = {21, 15, 12, coffee::HAIR_SLICK, true, 4, 0, 1, true,
+                           RGB(240, 232, 200), RGB(220, 210, 176), RGB(64, 80, 116), RGB(50, 64, 96), RGB(200, 200, 204)};
+static const Person BEN = {21, 15, 12, coffee::HAIR_WAVY, false, 5, 0, 1, false,           // plain shirt, shorts, lanyard
+                           RGB(226, 232, 214), RGB(196, 206, 184), RGB(150, 140, 118), RGB(126, 116, 96), coffee::C_SHOEDK, true};
+// timeline
+static const uint32_t
+    Q1 = 1500, SC1 = 2600, SC1E = 4600, TK1 = 4700, SC2 = 7900, SC2E = 9900,       // !? -> scoot over, chat, scoot back
+    Q2 = 11000, WK1 = 12200, WK1E = 13800, TK2 = 13900, WK2 = 17200, WK2E = 18800,  // his ? -> I walk over, chat, back
+    TOM_IN = 20000, TOM_AT = 22400, TK3 = 22500, TOM_OUT = 26200, TOM_GONE = 28800,
+    BEN_IN = 29600, BEN_AT = 31800, TK4 = 31900, LEAVE = 35400, LEFT = 39400,
+    TEAM_MS = 41500;
+static const int LANE_FEET = 110, TALK_X = 106;   // walkers stay in front of the chairs; where they stand by Geoff
+
+static void room(Grid& G) {
+  const int H = 40;                                  // the far wall is further back: more office in front of us
+  G.px(0, 0, 160, H, C_TWALL);
+  for (int x = 0; x < 160; x += 14) G.px(x, 0, 1, H - 2, C_TWALL2);
+  G.px(0, H - 2, 160, 2, C_TWALL2);
+  G.px(0, H, 160, 120 - H, C_CARPET);
+  for (int y = H + 6; y < 120; y += 8)
+    for (int x = (y / 8) % 2 * 3; x < 160; x += 6) G.px(x, y, 2, 1, C_CARPET2);
+  // both edges lean in towards the middle with distance, so it's wide near us and narrow at the door
+  auto aisle = [](int y) { return DESK_X0 + 2 + (FLOOR - y) / 6; };   // right edge
+  auto aisleL = [](int y) { return (FLOOR - y) / 3 - 10; };           // left edge (off screen near us)
+  // two glass meeting rooms along the far wall
+  {
+    static const uint16_t C_MRIN = RGB(214, 226, 236), C_MRIN2 = RGB(186, 204, 220), C_MRFR = RGB(90, 96, 108),
+        C_MRTBL = RGB(236, 236, 232), C_MRCH = RGB(70, 76, 92), C_MRTV = RGB(40, 44, 56);
+    const int CORNER = WALL_X - (DESK_Y - H) / 4, x0 = aisle(H) + 16, gap = 4;
+    const int span = CORNER - 2 - x0 - gap, rwL = span * 2 / 3;   // left room keeps its size
+    for (int i = 0; i < 2; i++) {                                  // small private rooms: solid walls,
+      const int rw = i ? CORNER - (x0 + rwL + 3) : rwL,          // a little white wall between; right one runs to the corner      // right room: smaller, plain wall after it
+                rx = i ? x0 + rwL + 3 : x0, top = 4, bot = H - 2;     // you only see in through the glass door
+      G.px(rx, top, rw, bot - top, C_MRWALL);
+      G.px(rx, top, rw, 2, C_MRFR); G.px(rx, top, 1, bot - top, C_MRFR); G.px(rx + rw - 1, top, 1, bot - top, C_MRFR);
+      G.px(rx + 1, bot - 2, rw - 2, 2, C_MRWALL2);                    // skirting
+      const int dw = 14, dx = rx + (rw - dw) / 2, dt = top + 7;    // glass door in the middle
+      G.px(dx, dt, dw, bot - dt, C_MRIN);
+      G.px(dx, bot - 7, dw, 7, C_MRIN2);                           // the room's floor
+      G.px(dx + 3, bot - 11, 6, 2, C_MRTBL); G.px(dx + 5, bot - 9, 2, 4, C_MRFR);   // little table
+      G.px(dx + 9, bot - 12, 3, 6, C_MRCH);                        // one chair
+      if (i == 1) G.px(dx + 1, bot - 12, 2, 6, C_MRCH);            // the other room has two
+      G.px(dx + 2, dt + 2, 1, 5, C_GLASSHI);                       // reflection
+      G.frame(dx - 1, dt - 1, dw + 2, bot - dt + 1, C_MRFR);
+      G.px(dx + dw - 3, dt + 12, 1, 4, C_MRFR);                    // handle
+      const int plx = dx - 8 > rx + 2 ? dx - 8 : rx + 2, plw = dx - 3 - plx < 5 ? dx - 3 - plx : 5;
+      if (plw > 1) G.px(plx, dt + 4, plw, 3, C_MRTV);              // room name plate by the door
+    }
+  }
+  // the aisle on the left runs all the way back to a doorway into the back room
+  static const uint16_t C_AISLE = RGB(96, 104, 122);
+  for (int y = H; y < 120; y++) { const int l = aisleL(y) < 0 ? 0 : aisleL(y); G.px(l, y, aisle(y) - l, 1, C_AISLE); }
+  // no wall at the end of the aisle: the office opens up into another area further back
+  static const uint16_t C_FARWALL = RGB(196, 200, 206), C_FARFLOOR = RGB(104, 112, 130);
+  const int OPEN = aisle(H) + 12, H2 = 28;                            // opening width; the far area's horizon
+  G.px(0, 0, OPEN, H2, C_FARWALL);
+  for (int x = 4; x < OPEN - 2; x += 9) G.px(x, 6, 6, 12, C_SKY2);      // big windows far away
+  G.px(0, H2, OPEN, H - H2, C_FARFLOOR);
+  for (int y = H2; y < H; y++) { const int r = aisle(H) + (H - y) / 6, l = aisleL(H) + (H - y) / 3;
+                                 if (r > l) G.px(l, y, r - l, 1, C_AISLE); }
+  G.px(OPEN, 0, 2, H, C_TWALL2);                                     // the end of our wall
+  // a couple of rows of other desks further away: just tops, legs and small dark monitors; none in the aisle
+  static const uint16_t C_FARDESK = RGB(214, 190, 120), C_FARMON = RGB(70, 74, 86);
+  for (int row = 0; row < 2; row++) {
+    const int ty = H + 6 + row * 9, mh = 4 + row, mw = 6 + row, x0 = aisle(ty) + 1;
+    G.px(x0, ty, 160 - x0, 1 + row, C_FARDESK);
+    G.px(x0, ty + 1 + row, 1, 4 + row, C_DESKLEG);
+    for (int x = x0 + 22; x < 160; x += 26) G.px(x, ty + 1 + row, 1, 4 + row, C_DESKLEG);
+    for (int x = x0 + 4 + row * 9; x < 154; x += 21) G.px(x, ty - mh, mw, mh, C_FARMON);
+  }
+  // side wall on Geoff's right, coming towards us; the left is open (the aisle)
+  const int CORNER = WALL_X - (DESK_Y - H) / 4;              // where it meets the far wall
+  for (int y = 0; y < 120; y++) {
+    const int x = y <= H ? CORNER : CORNER + (y - H) / 4;    // its foot runs towards us, down and right
+    if (x < 160) { G.px(x, y, 160 - x, 1, C_TWALL2); G.px(x, y, 1, 1, y < H ? C_TWALL : C_CARPET2); }
+  }
+  G.px(CORNER, 0, 1, H, C_CAB2);
+}
+static void longDesk(Grid& G) {                     // one long yellow desk along the wall
+  G.px(DESK_X0, DESK_Y, WALL_X - DESK_X0, 3, C_TDESK); G.px(DESK_X0, DESK_Y + 2, WALL_X - DESK_X0, 1, C_TDESK2);
+  for (int x = DESK_X0 + 1; x < WALL_X - 10; x += 50) G.px(x, DESK_Y + 3, 3, FLOOR - 4 - DESK_Y - 3, C_DESKLEG);
+  G.px(WALL_X - 4, DESK_Y + 3, 3, FLOOR - 4 - DESK_Y - 3, C_DESKLEG);
+}
+static void monitor(Grid& G, int x, int y, int w, int h, uint16_t bg) {
+  G.box(x, y, w, h, C_MON); G.px(x + 2, y + 2, w - 4, h - 4, bg);
+}
+static void myStation(Grid& G, uint32_t t, bool busy) {                    // dual monitors on one arm, like the office
+  const int Y = 38, W = 25, H = 19;
+  G.px(ME_X - 1, Y + 8, 2, DESK_Y - Y - 8, C_LEG);  // arm pole + crossbar
+  G.px(ME_X - 6, DESK_Y - 2, 12, 2, C_LEG);
+  G.px(ME_X - 20, Y + 8, 40, 2, C_LEG);
+  monitor(G, ME_X - 26, Y, W, H, C_MUSBG);           // left: music
+  G.px(ME_X - 24, Y + 2, 4, H - 4, C_MUSSIDE);
+  static const uint16_t art[] = {RGB(220, 90, 120), RGB(90, 140, 230), RGB(240, 190, 70), RGB(120, 200, 170)};
+  for (int r = 0; r < 4; r++) {
+    const int y = Y + 4 + 3 * r;
+    if (r == 1) G.px(ME_X - 19, y - 1, W - 9, 3, C_MUSROW);
+    G.px(ME_X - 18, y, 2, 1, art[r]);
+    G.px(ME_X - 15, y, 5 + (r * 5) % 6, 1, r == 1 ? C_MUSGRN : C_MUSTXT);
+  }
+  monitor(G, ME_X + 1, Y, W, H, C_SCR);              // right: Claude Code chat, like the office screen
+  {
+    const int x = ME_X + 3, y = Y + 2, w = W - 4;
+    G.frame(x, y, w, 7, C_CLAWD);                     // welcome box: orange frame, tiny Claude, title
+    const int sx = G.sx(x + 2), sy = G.sy(y + 1) + 2;
+    G.g.fillRect(sx + 1, sy, 10, 6, C_CLAWD);
+    G.g.fillRect(sx, sy + 3, 1, 2, C_CLAWD); G.g.fillRect(sx + 11, sy + 3, 1, 2, C_CLAWD);
+    G.g.fillRect(sx + 3, sy + 1, 1, 2, C_EYE); G.g.fillRect(sx + 8, sy + 1, 1, 2, C_EYE);
+    G.g.fillRect(sx + 2, sy + 6, 1, 2, C_CLAWD); G.g.fillRect(sx + 4, sy + 6, 1, 2, C_CLAWD);
+    G.g.fillRect(sx + 7, sy + 6, 1, 2, C_CLAWD); G.g.fillRect(sx + 9, sy + 6, 1, 2, C_CLAWD);
+    G.px(x + 9, y + 2, 10, 1, C_TEXT); G.px(x + 9, y + 4, 7, 1, C_MUSDIM);
+    G.px(x, y + 8, w, 3, C_PROMPTBG);                 // my prompt
+    // while I work: type a prompt (2 s), then Claude streams its reply (3 s), and again
+    const uint32_t cyc = RT % 5000;
+    const bool typing = busy && cyc < 2000, streaming = busy && cyc >= 2000;
+    const int pw = typing ? (int)(cyc * 12 / 2000) : 12;
+    G.px(x + 1, y + 9, 1, 1, C_K4); if (pw > 0) G.px(x + 3, y + 9, pw, 1, C_TEXT);
+    if (typing && (RT / 250) % 2) G.px(x + 3 + pw, y + 8, 1, 3, C_TEXT);
+    if (!typing) {
+      G.px(x + 1, y + 12, 1, 1, C_CLAWD);             // Claude's reply: orange bullet
+      const int n = streaming ? (int)((cyc - 2000) / 100) : 29;
+      const int a = n < 14 ? n : 14, b = n < 14 ? 0 : (n - 14 < 13 ? n - 14 : 13);
+      if (a > 0) G.px(x + 3, y + 12, a < 4 ? a : 4, 1, C_K3);
+      if (a > 5) G.px(x + 8, y + 12, a - 5, 1, C_K4);
+      if (b > 0) G.px(x + 3, y + 14, b, 1, C_K2);
+    }
+    // Claude on the desk, 2/3 the office size: runs back and forth while it generates, looks up at the screen
+    // while I type (or when nothing is happening)
+    int cxp = ME_X + 25, dir = -1, stepc = 0;
+    if (streaming) {                                  // same run as the office crab: 1 px per 30 ms, legs every 90 ms
+      const uint32_t w = (RT / 5000) * 3000 + (cyc - 2000);   // running time so far, so it carries on where it stopped
+      const int span = 13, lap = (int)(w / 30) % (2 * span);
+      cxp = ME_X + 20 + (lap < span ? lap : 2 * span - lap); dir = lap < span ? +1 : -1; stepc = (int)((RT / 90) % 2);
+    }
+    ScaleGfx sg(G.g, 2, 3, G.sx(cxp) - 2 * 40 * 2 / 3, G.sy(DESK_Y) - 2 * 40 * 2 / 3);
+    Grid C(sg, 2);
+    office::clawd(C, 40, 40, dir, stepc, !streaming);
+  }
+}
+static void rustyStation(Grid& G, uint32_t t) {                 // one monitor on its own stand, Creatorverse dashboard
+  const int W = 28, H = 20, X = RU_X - W / 2, Y = 36;
+  G.px(RU_X - 1, Y + H, 2, DESK_Y - Y - H - 1, C_LEG);
+  G.px(RU_X - 7, DESK_Y - 2, 14, 2, C_LEG);
+  monitor(G, X, Y, W, H, C_DASH);
+  G.px(X + 2, Y + 2, W - 4, 3, coffee::C_PLANET2);  // header bar
+  G.px(X + 3, Y + 3, 2, 1, coffee::C_PLANET1); G.px(X + 6, Y + 3, 8, 1, C_TEXT);
+  static const int hgt[] = {4, 6, 5, 8, 7, 10, 9};   // little bar chart
+  for (int i = 0; i < 7; i++) {
+    const int h = hgt[i] + (int)((t / 700 + i * 3) % 3) - 1;
+    G.px(X + 4 + i * 3, Y + H - 3 - h, 2, h, i % 2 ? coffee::C_PLANET1 : coffee::C_PLANET3);
+  }
+  G.px(X + 3, Y + H - 3, W - 6, 1, C_MUSDIM);
+}
+static void geoffStation(Grid& G, uint32_t t) {                 // monitor, laptop standing closed, robot planter with ivy
+  const int W = 25, H = 19, X = GE_X - W / 2, Y = 36;
+  G.px(X + W / 2 - 1, Y + H, 2, DESK_Y - Y - H - 1, C_LEG);
+  G.px(X + W / 2 - 6, DESK_Y - 2, 12, 2, C_LEG);
+  monitor(G, X, Y, W, H, C_DOC);                     // a doc / PR page, light theme
+  G.px(X + 2, Y + 2, W - 4, 2, C_DOCL);
+  const int sc = (int)((RT / 1500) % 5);                // he scrolls now and then
+  for (int r = 0; r < 5; r++) G.px(X + 4, Y + 6 + r * 2, 8 + ((r + sc) * 7) % 10, 1, (r + sc) % 5 == 2 ? C_K2 : C_DOCL);
+  // laptop closed in a vertical stand, edge-on
+  // MacBook open on a raised stand
+  const int L0 = X + W + 2, L1 = WALL_X - 2;                    // columns it spans
+  G.px(L0 + 2, DESK_Y - 1, L1 - L0 - 3, 1, C_LEG);              // stand foot
+  G.px(L0 + 3, DESK_Y - 7, 2, 6, C_LEG); G.px(L1 - 4, DESK_Y - 8, 2, 7, C_LEG);
+  for (int x = L0; x < L1; x++) {
+    const int top = DESK_Y - 20, bot = DESK_Y - 10;
+    G.px(x, top, 1, bot - top, C_MAC);                          // lid (silver bezel)
+    if (x > L0 && x < L1 - 1) G.px(x, top + 1, 1, bot - top - 2, C_SCR);
+    G.px(x, bot, 1, 2, C_MAC2);                                 // base on the stand
+  }
+  for (int r = 0; r < 3; r++) G.px(L0 + 2, DESK_Y - 17 + r * 2, 3 + (r * 5) % 6, 1, r == 1 ? C_K3 : (r == 2 ? C_K2 : C_K4));
+  G.px(L0 + 2, DESK_Y - 19, L1 - L0 - 4, 1, C_MUSDIM);          // menu bar
+  // tiny robot pot with ivy on top, trailing over the sides
+  const int PX = X - 9, PB = DESK_Y;
+  G.box(PX, PB - 8, 9, 8, C_POD); G.px(PX + 1, PB - 2, 7, 1, C_POD2);
+  G.px(PX + 2, PB - 6, 1, 2, C_EYE); G.px(PX + 6, PB - 6, 1, 2, C_EYE);
+  G.px(PX + 4, PB - 11, 1, 3, C_LEG); G.px(PX + 3, PB - 12, 3, 1, C_LED);   // little antenna
+  G.px(PX + 1, PB - 11, 3, 3, C_IVY); G.px(PX + 5, PB - 10, 4, 2, C_IVY2); G.px(PX - 1, PB - 10, 2, 2, C_IVY);
+  const int sw = (int)((RT / 600) % 2);
+  G.px(PX - 1, PB - 8, 1, 4, C_IVY2); G.px(PX - 2 - sw, PB - 5, 1, 2, C_IVY);
+  G.px(PX + 9, PB - 9, 1, 5, C_IVY2); G.px(PX + 10 + sw, PB - 5, 1, 3, C_IVY);
+}
+static void chairBack(Grid& G, int cx, int w, int top) {   // office chair from behind
+  G.px(cx - 1, SEAT + 2, 2, FLOOR - SEAT - 5, C_CHAIR);
+  G.px(cx - 8, FLOOR - 4, 16, 1, C_CHAIR);
+  G.px(cx - 9, FLOOR - 3, 3, 3, C_OUT); G.px(cx + 6, FLOOR - 3, 3, 3, C_OUT); G.px(cx - 1, FLOOR - 3, 3, 3, C_OUT);
+  G.px(cx - w / 2 - 1, SEAT, w + 2, 3, C_CHAIR);
+  G.blob(cx - w / 2, top, w, SEAT - top + 1, C_CHAIR, C_OUT);
+  G.px(cx - w / 2 + 2, top + 2, w - 4, 1, C_CARPET);
+}
+// person from behind, seated. Head + shoulders + arms reaching forward; the chair back hides the rest.
+// look: 0 facing the desk, -1 / +1 head turned left / right. kick: feet paddling (scooting on the chair).
+static void backPerson(Grid& G, const Person& p, int cx, int look = 0, int kick = -1) {
+  const bool me = p.hair == coffee::HAIR_ME;
+  const int bw = me ? 16 : 20, torso = me ? 13 : 19, headW = me ? 20 : 18, headH = me ? 13 : 15;
+  const int shirtTop = SEAT - torso, headTop = shirtTop - headH + 2;
+  const int la = kick == 0 ? 2 : 0, lb = kick == 1 ? 2 : 0;           // feet under the seat
+  G.box(cx - 8 - la, FLOOR - 7 - la / 2, 6, 3, p.shoe); G.box(cx + 2 + lb, FLOOR - 7 - lb / 2, 6, 3, p.shoe);
+  G.box(cx - bw / 2 - 3, shirtTop + 2, 4, 7, p.shirt);             // sleeves
+  G.box(cx + bw / 2 - 1, shirtTop + 2, 4, 7, p.shirt);
+  G.box(cx - bw / 2 - 2, shirtTop + 8, 3, 5, C_BODY);              // arms going forward to the desk
+  G.box(cx + bw / 2 - 1, shirtTop + 8, 3, 5, C_BODY);
+  if (p.watch) G.px(cx - bw / 2 - 2, shirtTop + 11, 3, 1, C_OUT);
+  G.box(cx - bw / 2, shirtTop, bw, torso, p.shirt);
+  G.px(cx - bw / 2 + 1, shirtTop + 1, bw - 2, 1, p.shirt2);         // collar shade
+  const int hx = cx - headW / 2;
+  if (look) {                                                       // head turned: side profile
+    if (me) bus::sideHead(G, cx, headTop, look, false);
+    else coffee::sideHeadP(G, p, cx, headTop + 1, look, false);
+    return;
+  }
+  if (me) {                                                         // same back view as the walk to the door
+    G.box(hx, headTop, 20, 13, C_BODY);
+    G.px(hx + 1, headTop + 1, 18, 9, C_HAIR);
+    G.px(hx + 1, headTop - 2, 18, 1, C_PHONE);
+    G.px(hx - 1, headTop - 1, 2, 1, C_PHONE); G.px(hx + 19, headTop - 1, 2, 1, C_PHONE);
+    G.px(hx - 2, headTop, 1, 4, C_PHONE); G.px(hx + 21, headTop, 1, 4, C_PHONE);
+    G.blob(hx - 4, headTop + 3, 5, 8, C_PHONE, C_OUT); G.blob(hx + 19, headTop + 3, 5, 8, C_PHONE, C_OUT);
+    return;
+  }
+  G.blob(hx - 2, headTop + 6, 3, 5, C_BODY, C_OUT);                 // ears
+  G.blob(hx + headW - 1, headTop + 6, 3, 5, C_BODY, C_OUT);
+  G.box(hx, headTop, headW, headH, C_BODY);
+  if (p.hair == coffee::HAIR_GREY) {                                // silver quiff swept up, short at the nape
+    G.px(hx + 1, headTop - 3, headW - 2, 4, coffee::C_GREYHAIR);
+    G.px(hx + 3, headTop - 4, headW - 7, 1, coffee::C_GREYHAIR);
+    G.px(hx + 1, headTop + 1, headW - 2, headH - 5, coffee::C_GREYHAIR);
+    G.px(hx + 4, headTop - 3, 1, 2, coffee::C_GREYHAIR2); G.px(hx + 9, headTop - 4, 1, 2, coffee::C_GREYHAIR2);
+    G.px(hx + 13, headTop - 3, 1, 2, coffee::C_GREYHAIR2);
+  } else {                                                          // short spiky dark hair
+    G.px(hx + 1, headTop + 1, headW - 2, headH - 5, C_HAIR);
+    G.px(hx + 1, headTop - 1, headW - 2, 2, C_HAIR);
+    for (int i = 0; i < 6; i++) G.px(hx + 2 + i * 3, headTop - 3 - (i % 2), 1, 2 + (i % 2), C_HAIR);
+  }
+  if (p.glasses) { G.px(hx - 1, headTop + 6, 2, 1, C_OUT); G.px(hx + headW - 1, headTop + 6, 2, 1, C_OUT); }  // temples
+}
+static void myCabinet(Grid& G) {                   // white drawer cabinet under the desk, on my right (as in the office)
+  const int x = ME_X + 11, w = 15, top = DESK_Y + 4, bot = FLOOR - 4;
+  G.box(x, top, w, bot - top, C_CAB);
+  for (int r = 1; r < 3; r++) G.px(x + 1, top + r * (bot - top) / 3, w - 2, 1, C_CAB2);
+  for (int r = 0; r < 3; r++) G.px(x + w / 2 - 2, top + 2 + r * (bot - top) / 3, 4, 1, C_LEG);   // handles
+}
+static void stackChan(Grid& G, int x, int blink) {  // tiny Stack-chan on my desk, facing us; drawn in screen pixels
+  Gfx& g = G.g;
+  const int X = G.sx(x), B = G.sy(DESK_Y);           // bottom-left on the desk
+  g.fillRect(X + 1, B - 3, 12, 3, C_OUT); g.fillRect(X + 2, B - 2, 10, 1, C_TWALL);      // base
+  g.fillRect(X, B - 16, 14, 13, C_OUT); g.fillRect(X + 1, B - 15, 12, 11, C_TWALL);      // shell
+  g.fillRect(X + 2, B - 14, 10, 8, C_OUT);                                               // screen face
+  if (blink) { g.fillRect(X + 4, B - 11, 2, 1, C_TEXT); g.fillRect(X + 8, B - 11, 2, 1, C_TEXT); }
+  else { g.fillRect(X + 4, B - 12, 2, 2, C_TEXT); g.fillRect(X + 8, B - 12, 2, 2, C_TEXT); }
+  g.fillRect(X + 6, B - 8, 2, 1, C_TEXT);                                                // mouth
+}
+static void keyboardMouse(Grid& G, int x0, int x1, int mx) {       // peeking out beside each person
+  G.px(x0, DESK_Y - 1, x1 - x0, 1, C_KEYB);
+  G.blob(mx, DESK_Y - 2, 4, 2, C_KEYB, C_OUT);
+}
+// speech bubbles: 0 "...", 1 "?", 2 "!?", 3 fries (Ben: food?)
+static void say(Grid& G, int x, int y, int kind, uint32_t t) {
+  if (kind == 0) { coffee::dots(G, x, y, t); return; }
+  if (kind == 3) {
+    coffee::bubble(G, x, y, 13, 13);
+    static const int fx[] = {3, 4, 5, 6, 7, 8, 9}, fh[] = {4, 6, 5, 7, 5, 6, 4};
+    for (int i = 0; i < 7; i++) G.px(x + fx[i], y + 7 - fh[i] + 2, 1, fh[i], coffee::C_YOLKISH);   // chips
+    G.px(x + 3, y + 7, 7, 4, C_SIGN2); G.px(x + 4, y + 11, 5, 1, C_SIGN2);                        // red carton
+    G.px(x + 5, y + 8, 3, 2, coffee::C_YOLKISH);                                                   // logo
+    return;
+  }
+  const int w = kind == 1 ? 9 : 11;
+  coffee::bubble(G, x, y, w, 10);
+  const int gx = x + (w - (kind == 1 ? 3 : 5)) / 2, gy = y + 2;
+  const uint16_t c = C_SIGN2;                                                   // red marks
+  if (kind == 2) { G.px(gx, gy, 1, 4, c); G.px(gx, gy + 5, 1, 1, c); }         // "!"
+  const int qx = kind == 2 ? gx + 2 : gx;                                       // "?"
+  G.px(qx, gy, 2, 1, c); G.px(qx + 2, gy + 1, 1, 1, c); G.px(qx + 1, gy + 2, 1, 2, c);
+  G.px(qx + 1, gy + 5, 1, 1, c);
+}
+// a person walking/standing in front of the desks, drawn 7/6 bigger (a bit closer to us). X = their centre.
+static void laneWalker(Gfx& g, const Person& p, int X, int dir, int pose, int hold) {
+  const int K = 60;                                               // walker drawn at grid x K, feet at grid 100
+  ScaleGfx sg(g, 7, 6, 2 * X - 2 * K * 7 / 6, 2 * LANE_FEET - 2 * 100 * 7 / 6);
+  Grid W(sg, 2);
+  coffee::walker(W, p, K, dir, pose, hold);
+}
+static int laneHead(const Person& p) {                            // grid y of the top of a lane walker's head
+  const int head = 100 - p.legs - p.torso + 1 - (p.hair == coffee::HAIR_ME ? 12 : 13);
+  return LANE_FEET - (100 - head) * 7 / 6;
+}
+static bool in(uint32_t t, uint32_t a, uint32_t b) { return t >= a && t < b; }
+
+static void play(Gfx& g, uint32_t t) {
+  Grid G(g, 2);
+  const int step = 1 + (int)((t / 170) % 2);
+  // ---- where I am: 0 seated at my desk, 1 scooting/seated by Geoff, 2 walking/standing in the lane
+  int myX = ME_X, myDy = 0, mode = 0, kick = -1, myDir = +1, myPose = 0;
+  if (t >= SC1 && t < SC2E) {                                     // scoot on the chair, feet paddling
+    mode = 1;
+    const int fx = TALK_X - 4;
+    if (t < SC1E) { const uint32_t u = t - SC1; myDy = lerpi(0, 8, (int)u, 500); myX = easeOut(ME_X, fx, (int)u, SC1E - SC1); kick = (int)((t / 150) % 2); }
+    else if (t < SC2) { myDy = 8; myX = fx; }
+    else { const uint32_t u = t - SC2; myX = easeOut(fx, ME_X, (int)u, SC2E - SC2); myDy = (int)u > (int)(SC2E - SC2) - 500 ? lerpi(8, 0, (int)u - (int)(SC2E - SC2 - 500), 500) : 8; kick = (int)((t / 150) % 2); }
+  } else if (t >= WK1 && t < WK2E) {                              // stand up, walk over, stand by Geoff, walk back
+    mode = 2;
+    if (t < WK1E) { myX = lerpi(ME_X, TALK_X - 2, (int)(t - WK1), WK1E - WK1); myPose = step; }
+    else if (t < WK2) myX = TALK_X - 2;
+    else { myX = lerpi(TALK_X - 2, ME_X, (int)(t - WK2), WK2E - WK2); myDir = -1; myPose = step; }
+  }
+  const bool rustyHere = t < LEAVE, geoffHere = t < LEAVE;
+  // ---- who looks where
+  int myLook = 0, ruLook = 0, geLook = 0;
+  if (mode == 1 && t >= SC1E - 200 && t < SC2) { myLook = +1; geLook = -1; }
+  if (in(t, TK2 - 400, WK2 + 200)) geLook = -1;
+  if (in(t, Q2 + 100, Q2 + 1300)) ruLook = +1;                    // Rusty glances at Geoff's "?", back to work
+  if (in(t, Q2 + 200, WK1)) myLook = +1;                           // I look over at him too, then get up
+  if (in(t, TOM_AT, TOM_OUT)) geLook = -1;
+  if (in(t, TK3 + 300, TK3 + 2600)) { myLook = +1; ruLook = +1; } // we both turn to watch Tom
+  if (in(t, BEN_IN + 900, BEN_AT + 300)) myLook = +1;             // I look at Ben coming in, then work
+  if (in(t, BEN_AT, LEAVE)) { geLook = -1; ruLook = +1; }
+  if (in(t, LEAVE + 300, LEAVE + 2600)) myLook = -1;              // and watch them leave
+  // ---- the desks
+  team::room(G);
+  myStation(G, t, mode == 0 && myLook == 0);
+  rustyStation(G, t);
+  geoffStation(G, t);
+  longDesk(G);
+  myCabinet(G);
+  stackChan(G, DESK_X0 + 4, (RT % 3000) < 150);
+  keyboardMouse(G, ME_X - 12, ME_X + 12, ME_X + 13);
+  keyboardMouse(G, RU_X - 14, RU_X + 14, RU_X + 16);
+  keyboardMouse(G, GE_X - 14, GE_X + 14, GE_X + 16);
+  if (mode == 0) backPerson(G, coffee::ME, ME_X, myLook);
+  if (rustyHere) backPerson(G, coffee::DARK, RU_X, ruLook);
+  if (geoffHere) backPerson(G, coffee::GREY, GE_X, geLook);
+  if (mode != 1) chairBack(G, ME_X, 18, SEAT - 8);
+  chairBack(G, RU_X, 20, SEAT - 9);
+  chairBack(G, GE_X, 20, SEAT - 9);
+  if (mode == 1) {                                                // me on my chair, a bit in front of Rusty's
+    G.oy = myDy;
+    backPerson(G, coffee::ME, myX, myLook, kick);
+    chairBack(G, myX, 18, SEAT - 8);
+    G.oy = 0;
+  }
+  // ---- people in front of the desks
+  if (mode == 2) laneWalker(g, coffee::ME, myX, myDir, myPose, 0);
+  if (in(t, TOM_IN, TOM_GONE)) {
+    const bool wave = in(t, TK3, TK3 + 1200) || in(t, TK3 + 2400, TK3 + 3500);
+    const int x = t < TOM_AT ? lerpi(-14, TALK_X, (int)(t - TOM_IN), TOM_AT - TOM_IN)
+                : (t < TOM_OUT ? TALK_X : lerpi(TALK_X, -14, (int)(t - TOM_OUT), TOM_GONE - TOM_OUT));
+    const bool walking = t < TOM_AT || t >= TOM_OUT;
+    laneWalker(g, TOM, x, t >= TOM_OUT ? -1 : +1, walking ? step : 0, wave ? 3 + (int)((RT / 250) % 2) : 0);
+  }
+  if (in(t, BEN_IN, LEFT)) {
+    const int x = t < BEN_AT ? lerpi(-14, TALK_X - 2, (int)(t - BEN_IN), BEN_AT - BEN_IN)
+                : (t < LEAVE ? TALK_X - 2 : TALK_X - 2 - lerpi(0, 170, (int)(t - LEAVE), LEFT - LEAVE));
+    laneWalker(g, BEN, x, t >= LEAVE ? -1 : +1, (t < BEN_AT || t >= LEAVE) ? step : 0, 0);
+  }
+  if (t >= LEAVE && t < LEFT) {                                   // the three of them head out in a line
+    const int d = lerpi(0, 170, (int)(t - LEAVE), LEFT - LEAVE);
+    laneWalker(g, coffee::DARK, RU_X - 12 - d, -1, step, 0);
+    laneWalker(g, coffee::GREY, GE_X + 8 - d, -1, step, 0);
+  }
+  // ---- talk
+  const int myHead = mode == 1 ? SEAT - 13 - 13 + 2 + myDy : (mode == 2 ? laneHead(coffee::ME) : SEAT - 24);
+  const int geHead = SEAT - 19 - 15 + 2, ruHead = geHead, tall = laneHead(TOM);
+  if (in(t, Q1, SC1)) say(G, ME_X - 2, myHead - 13, 2, t);
+  if (in(t, TK1, TK1 + 1000) || in(t, TK1 + 2200, TK1 + 3100)) say(G, myX - 6, myHead - 11, 0, t);
+  if (in(t, TK1 + 1100, TK1 + 2100)) say(G, GE_X - 2, geHead - 12, 0, t);
+  if (in(t, Q2, WK1)) say(G, GE_X - 2, geHead - 13, 1, t);
+  if (in(t, TK2, TK2 + 1000) || in(t, TK2 + 2200, TK2 + 3200)) say(G, GE_X - 2, geHead - 12, 0, t);
+  if (in(t, TK2 + 1100, TK2 + 2100)) say(G, myX - 8, myHead - 11, 0, t);
+  if (in(t, TK3, TK3 + 1200) || in(t, TK3 + 2400, TK3 + 3500)) say(G, TALK_X - 24, tall - 8, 0, t);  // clear of his arm
+  if (in(t, TK3 + 1300, TK3 + 2300)) say(G, GE_X - 2, geHead - 12, 0, t);
+  if (in(t, BEN_AT + 100, TK4 + 1100)) say(G, TALK_X - 14, tall - 16, 3, t);   // Ben (once he's stopped): fries?
+  if (in(t, TK4 + 1100, TK4 + 2100)) say(G, GE_X - 2, geHead - 12, 0, t);
+  if (in(t, TK4 + 2200, TK4 + 3200)) say(G, RU_X - 4, ruHead - 12, 0, t);
+}
+}  // namespace team
+
+static constexpr Slow TEAM_SLOW[] = {{300, 1500, 40}, {4700, 7900, 15}, {10000, 11000, 40}, {13900, 17200, 15}, {18900, 19900, 40}, {22500, 26200, 13}, {28900, 29500, 40}, {31900, 35400, 15}};   // coding, the chats
+static bool sceneTeam(Gfx& g, uint32_t rt) {
+  RT = rt;
+  const uint32_t t = storyT(rt, TEAM_SLOW);
+  team::play(g, t);
+  return t >= team::TEAM_MS;
+}
+
 // ---------------------------------------------------------------- scene table
+// =================================================================== REACTIONS (80x60 grid, 4 px)
+// Short reaction loops (sent from the phone or a head pat). Each is REACT_MS long.
+namespace react {
+// Face only, black and white, like a little LED-matrix face on a smart plant pot: white eyes and mouth on black.
+// Glasses (white frames) and headphones (white outline) only on some. 80x60 grid, 4 px blocks.
+static constexpr uint16_t W = RGB(250, 250, 250), K = RGB(0, 0, 0);
+static const uint32_t REACT_MS = 12000;   // one loop; a reaction stays until a tap or another pick
+static const int LX = 25, RX = 55, EY = 27, MX = 40, MY = 45;   // eye centres, mouth centre
+
+static void glyph(Grid& G, const char* const* rows, int n, int x, int y, int s = 1) {
+  for (int r = 0; r < n; r++) for (int k = 0; rows[r][k]; k++) if (rows[r][k] == 'X') G.px(x + k * s, y + r * s, s, s, W);
+}
+static const char* Q[] = {".XXX.", "X...X", "....X", "...X.", "..X..", "..X..", ".....", "..X.."};
+static const char* EX[] = {"XX", "XX", "XX", "XX", "XX", "..", "XX"};
+static const char* HEART[] = {".XX.XX.", "XXXXXXX", "XXXXXXX", ".XXXXX.", "..XXX..", "...X..."};
+static const char* ZZ[] = {"XXXX", "..X.", ".X..", "XXXX"};
+
+// ---- eyes
+static void eyeOpen(Grid& G, int x, int y, int h = 12) {   // rounded pill; h shrinks to blink
+  if (h < 2) h = 2;
+  G.px(x - 4, y - h / 2, 8, h, W); if (h > 3) G.px(x - 5, y - h / 2 + 1, 10, h - 2, W);
+}
+static void eyeLook(Grid& G, int x, int y, int dx, int dy) {  // open eye with a black pupil gap showing direction
+  eyeOpen(G, x, y); G.px(x - 1 + dx * 2, y - 2 + dy * 2, 3, 4, K);
+}
+static void eyeHappy(Grid& G, int x, int y) {               // ^
+  G.px(x - 6, y + 2, 3, 2, W); G.px(x - 4, y, 3, 2, W); G.px(x - 2, y - 2, 4, 2, W);
+  G.px(x + 1, y, 3, 2, W); G.px(x + 3, y + 2, 3, 2, W);
+}
+static void eyeLine(Grid& G, int x, int y) { G.px(x - 5, y, 10, 2, W); }
+static void eyeHalf(Grid& G, int x, int y, int dx) {        // bored: flat top lid
+  G.px(x - 5, y - 1, 10, 1, W); G.px(x - 4, y + 1, 8, 4, W); G.px(x - 1 + dx * 2, y + 1, 3, 2, K);
+}
+static void eyeWide(Grid& G, int x, int y, int dx = 0) {     // shocked: big ring, tiny pupil
+  G.px(x - 6, y - 7, 12, 14, W); G.px(x - 7, y - 6, 14, 12, W);
+  G.px(x - 5, y - 5, 10, 10, K); G.px(x - 1 + dx * 2, y - 1, 3, 3, W);
+}
+static void eyeAngry(Grid& G, int x, int y, bool left) {      // open eye, top slanting down towards the nose
+  eyeOpen(G, x, y + 1, 11);
+  for (int j = 0; j < 10; j++) { const int h = (left ? j : 9 - j) / 2 + 1; G.px(x - 5 + j, y - 5, 1, h, K); }
+  for (int j = 0; j < 10; j++) { const int b = (left ? j : 9 - j) / 2; G.px(x - 5 + j, y - 7 + b, 1, 1, W); }   // brow
+}
+static void eyeX(Grid& G, int x, int y, bool left) {          // > <
+  const int d = left ? 1 : -1;
+  G.px(x - 2 * d - 1, y - 4, 2, 2, W); G.px(x - 1, y - 2, 2, 2, W); G.px(x + 2 * d - 1, y, 2, 2, W);
+  G.px(x - 1, y + 2, 2, 2, W); G.px(x - 2 * d - 1, y + 4, 2, 2, W);
+}
+static void eyeHeart(Grid& G, int x, int y) { glyph(G, HEART, 6, x - 7, y - 6, 2); }
+
+// ---- mouths
+static void mSmile(Grid& G, int y) { G.px(MX - 6, y - 1, 2, 2, W); G.px(MX - 4, y + 1, 8, 2, W); G.px(MX + 4, y - 1, 2, 2, W); }
+static void mFlat(Grid& G, int y) { G.px(MX - 4, y, 8, 2, W); }
+static void mO(Grid& G, int y, int s) { G.px(MX - s, y - s, 2 * s, 2 * s, W); if (s > 2) G.px(MX - s + 2, y - s + 2, 2 * s - 4, 2 * s - 4, K); }
+static void mGrin(Grid& G, int y) { G.px(MX - 7, y - 2, 14, 2, W); G.px(MX - 6, y, 12, 2, W); G.px(MX - 4, y + 2, 8, 2, W); }
+static void mGrit(Grid& G, int y) {
+  G.px(MX - 8, y - 3, 16, 7, W); G.px(MX - 7, y, 14, 1, K);
+  for (int x = MX - 5; x < MX + 6; x += 3) G.px(x, y - 2, 1, 5, K);
+}
+static void mWavy(Grid& G, int y) {
+  for (int i = 0; i < 4; i++) G.px(MX - 8 + i * 4, y + ((i % 2) ? -1 : 0), 4, 2, W);
+}
+
+// ---- accessories
+static void glasses(Grid& G, int dy = 0, int tilt = 0) {     // white frames around both eyes
+  G.frame(LX - 9, EY - 9 + dy, 18, 18, W);
+  G.frame(RX - 9, EY - 9 + dy + tilt, 18, 18, W);
+  G.px(LX + 9, EY - 2 + dy + (tilt > 0 ? 1 : 0), RX - LX - 18, 1, W);
+  G.px(LX - 13, EY - 3 + dy, 4, 1, W); G.px(RX + 9, EY - 3 + dy + tilt, 4, 1, W);
+}
+static void headphones(Grid& G) {                            // band over the top, cups at the sides
+  G.px(14, 6, 52, 1, W); G.px(10, 7, 4, 1, W); G.px(66, 7, 4, 1, W);
+  G.px(8, 8, 2, 12, W); G.px(70, 8, 2, 12, W);
+  G.frame(3, 20, 8, 18, W); G.px(5, 23, 4, 12, W);
+  G.frame(69, 20, 8, 18, W); G.px(71, 23, 4, 12, W);
+}
+// calm blink: a quick close every few seconds (a double blink now and then)
+static int blinkH(uint32_t t, int open = 12) {
+  const uint32_t b = (t + 700) % 4300;
+  if (b < 80) return 4; if (b < 160) return 2; if (b < 240) return 6;
+  if ((t / 4300) % 3 == 2 && b >= 380 && b < 540) return b < 460 ? 3 : 7;
+  return open;
+}
+static bool blinking(uint32_t t) { return blinkH(t) < 12; }
+static uint32_t loopT(uint32_t t) { return t % REACT_MS; }
+
+// shook: wide eyes behind glasses; the glasses hop once a loop, the pupils glance around slowly
+static void shook(Gfx& g, uint32_t t) {
+  Grid G(g, 4); G.px(0, 0, 80, 60, K);
+  const uint32_t c = loopT(t);
+  const int hop = c < 200 ? -4 : c < 360 ? -2 : 0;
+  const int gl = (int)((t / 2600) % 4), dx = gl == 1 ? -1 : gl == 3 ? 1 : 0;
+  if (blinking(t)) { eyeLine(G, LX, EY); eyeLine(G, RX, EY); }
+  else { eyeWide(G, LX, EY, dx); eyeWide(G, RX, EY, dx); }
+  mO(G, MY + 1, 3);
+  glasses(G, hop);
+  glyph(G, EX, 7, 64, 3); glyph(G, Q, 8, 68, 2);
+}
+// huh: one squinty eye, one raised brow; question marks come one by one, then the look drifts the other way
+static void huh(Gfx& g, uint32_t t) {
+  Grid G(g, 4); G.px(0, 0, 80, 60, K);
+  const uint32_t c = loopT(t);
+  const int side = c < 6000 ? -1 : 1;
+  if (blinking(t)) eyeLine(G, LX, EY + 1); else eyeLook(G, LX, EY + 1, side, -1);
+  G.px(RX - 5, EY - 2, 10, 6, W); G.px(RX - 2 + side, EY - 1, 3, 3, K);
+  G.px(RX - 6, EY - (c % 6000 < 300 ? 10 : 9), 12, 2, W);   // brow twitches up once in a while
+  mWavy(G, MY);
+  for (int i = 0; i < 3; i++) if (c % 6000 > 600u + i * 900u) glyph(G, Q, 8, 60 + i * 6, 3 + (i % 2) * 4);
+}
+// sleepy: headphones on, heavy lids, one slow yawn, then dozing with drifting z's, then lids half open again
+static void sleepy(Gfx& g, uint32_t t) {
+  Grid G(g, 4); G.px(0, 0, 80, 60, K);
+  const uint32_t c = loopT(t);
+  if (c < 3500) {
+    eyeHalf(G, LX, EY, 0); eyeHalf(G, RX, EY, 0);
+    if (c > 1000 && c < 2600) mO(G, MY, c < 1300 || c > 2300 ? 3 : 4); else mFlat(G, MY);
+  } else if (c < 10500) {
+    const int dy = c < 4500 ? (int)(c - 3500) / 250 : 4;
+    eyeLine(G, LX, EY + dy); eyeLine(G, RX, EY + dy); mO(G, MY + 1, 2);
+    for (int i = 0; i < 3; i++) {
+      const int k = (int)((c - 3500 + i * 1100) % 3300);
+      if (c - 3500 < (uint32_t)(i * 1100)) continue;
+      glyph(G, ZZ, 4, 58 + i * 4 + k / 500, 20 - k / 200);
+    }
+  } else { eyeHalf(G, LX, EY, 0); eyeHalf(G, RX, EY, 0); mFlat(G, MY); }
+  headphones(G);
+}
+// bored: glasses and headphones, half lids, pupils wander slowly side to side, one long sigh
+static void bored(Gfx& g, uint32_t t) {
+  Grid G(g, 4); G.px(0, 0, 80, 60, K);
+  const uint32_t c = loopT(t);
+  const int dx = c < 4000 ? 1 : c < 5000 ? 0 : c < 9000 ? -1 : 0;
+  if (blinking(t)) { eyeLine(G, LX, EY + 2); eyeLine(G, RX, EY + 2); }
+  else { eyeHalf(G, LX, EY, dx); eyeHalf(G, RX, EY, dx); }
+  mFlat(G, MY);
+  glasses(G, 1); headphones(G);
+  if (c > 6500 && c < 8500) { const int k = (int)(c - 6500) / 400; G.frame(MX + 8 + k, MY - 3 - k / 2, 4 + k / 2, 3, W); }
+}
+// grrr: steady glare and gritted teeth; a short shake at the start, slow steam from both sides
+static void grrr(Gfx& g, uint32_t t) {
+  Grid G(g, 4); G.px(0, 0, 80, 60, K);
+  const uint32_t c = loopT(t);
+  G.ox = c < 600 ? (((c / 80) % 2) ? 1 : -1) : 0;
+  eyeAngry(G, LX, EY, true); eyeAngry(G, RX, EY, false); mGrit(G, MY);
+  for (int s = 0; s < 2; s++) {
+    const int k = (int)((t + s * 1500) % 3000);
+    if (k > 2000) continue;
+    const int x = s ? 70 + k / 500 : 6 - k / 500, y = 22 - k / 160;
+    G.frame(x, y, 3 + k / 800, 3 + k / 800, W);
+  }
+  G.ox = 0;
+}
+// yay: happy ^ ^ eyes and a grin; a little hop every few seconds, confetti drifting down slowly
+static void yay(Gfx& g, uint32_t t) {
+  Grid G(g, 4); G.px(0, 0, 80, 60, K);
+  const uint32_t b = t % 3000;
+  G.oy = (b < 200 || (b > 400 && b < 600)) ? -1 : 0;
+  eyeHappy(G, LX, EY); eyeHappy(G, RX, EY); mGrin(G, MY);
+  headphones(G);
+  G.oy = 0;
+  for (int i = 0; i < 14; i++) {
+    const int x = (i * 37 + 11) % 80, y = (int)((t / 110 + i * 23) % 70) - 6;
+    if (x > 14 && x < 66 && y > 12 && y < 52) continue;
+    G.px(x, y, 1 + (i % 2), 1, W);
+  }
+}
+// oops: normal for a moment, then > < with the glasses knocked crooked and a sweat drop sliding slowly
+static void oops(Gfx& g, uint32_t t) {
+  Grid G(g, 4); G.px(0, 0, 80, 60, K);
+  const uint32_t c = loopT(t);
+  if (c < 1800) { const int h = blinkH(t); eyeOpen(G, LX, EY, h); eyeOpen(G, RX, EY, h); mSmile(G, MY); glasses(G); }
+  else {
+    eyeX(G, LX, EY, true); eyeX(G, RX, EY, false); mWavy(G, MY);
+    glasses(G, 1, 3);
+    const int d = (int)((c - 1800) / 900) % 6;
+    G.px(68, 10 + d, 2, 1, W); G.px(67, 11 + d, 4, 3, W); G.px(68, 14 + d, 2, 1, W);
+  }
+}
+// love it: heart eyes beating slowly, a soft smile, a few hearts floating up
+static void loveit(Gfx& g, uint32_t t) {
+  Grid G(g, 4); G.px(0, 0, 80, 60, K);
+  const uint32_t b = t % 1400;
+  if (b < 150 || (b > 300 && b < 450)) { eyeHeart(G, LX, EY); eyeHeart(G, RX, EY); }
+  else { glyph(G, HEART, 6, LX - 6, EY - 5, 2); glyph(G, HEART, 6, RX - 8, EY - 5, 2); }
+  mSmile(G, MY);
+  for (int i = 0; i < 3; i++) {
+    const int k = (int)((t + i * 1600) % 4800);
+    glyph(G, HEART, 6, i % 2 ? 66 : 6, 58 - k / 80 - i * 3);
+  }
+}
+}  // namespace react
+
+template <void (*D)(Gfx&, uint32_t)> static bool reactScene(Gfx& g, uint32_t t) { RT = t; D(g, t); return false; }   // stays until dismissed
+
 struct Scene { const char* name; bool (*draw)(Gfx&, uint32_t); uint32_t lenMs; };
 static const Scene SCENES[] = {
     {"gym", sceneGym, GYM_LEN_MS},
-    {"bus378", sceneBus, BUS_LEN_MS},
-    {"office", sceneOffice, office::OFFICE_MS},
-    {"lunch", sceneLunch, lunch::LUNCH_MS},
-    {"coffee", sceneCoffee, coffee::COFFEE_MS},
+    {"bus378", sceneBus, slowLen(BUS_LEN_MS, BUS_SLOW)},
+    {"office", sceneOffice, slowLen(office::OFFICE_MS, OFFICE_SLOW)},
+    {"lunch", sceneLunch, slowLen(lunch::LUNCH_MS, LUNCH_SLOW)},
+    {"coffee", sceneCoffee, slowLen(coffee::COFFEE_MS, COFFEE_SLOW)},
     {"lightrail", sceneLightRail, lightrail::LR_MS},
-    {"kbbq", sceneKbbq, kbbq::KBBQ_MS},
+    {"kbbq", sceneKbbq, slowLen(kbbq::KBBQ_MS, KBBQ_SLOW)},
     {"night", sceneNight, night::NIGHT_MS},
+    {"team", sceneTeam, slowLen(team::TEAM_MS, TEAM_SLOW)},
 };
 static const int NUM_SCENES = sizeof(SCENES) / sizeof(SCENES[0]);
+
+// reactions: played over the scenes when the phone sends one (or his head is patted)
+static const Scene REACTS[] = {
+    {"shook", reactScene<react::shook>, react::REACT_MS},   {"huh", reactScene<react::huh>, react::REACT_MS},
+    {"sleepy", reactScene<react::sleepy>, react::REACT_MS}, {"bored", reactScene<react::bored>, react::REACT_MS},
+    {"grrr", reactScene<react::grrr>, react::REACT_MS},     {"yay", reactScene<react::yay>, react::REACT_MS},
+    {"oops", reactScene<react::oops>, react::REACT_MS},     {"loveit", reactScene<react::loveit>, react::REACT_MS},
+};
+static const int NUM_REACTS = sizeof(REACTS) / sizeof(REACTS[0]);

@@ -4,10 +4,13 @@ Pixel-art scenes on an M5Stack Stack-chan (CoreS3, ESP32-S3, 320x240 screen). Re
 
 ## Layout
 - `gym/scenes.h`: all scenes. 160x120 grid scaled x2 via `Gfx`/`Grid` (px, box, frame, blob). Floor starts at grid y 100.
-  `SCENES[]` table at the end: gym, bus378, office, lunch, coffee, lightrail, kbbq, night (indices 0..7).
-- `gym/gym.ino`: runner. Tap = skip, hold 5 s = boot stock Stack-chan (other OTA slot). Smart shuffle in `nextScene()`
+  `SCENES[]` table at the end: gym, bus378, office, lunch, coffee, lightrail, kbbq, night, team (indices 0..8).
+- `gym/gym.ino`: runner. Tap = skip, double-tap = sleep, hold = fast-forward 4x, hold 10 s = boot stock Stack-chan (other OTA slot).
+  Phone remote over BLE (`startRemote()`): CMD n/b/p<i>/f/F/s/w, STATE notify (scene, flags, battery, ms, len). Smart shuffle in `nextScene()`
   (never picks `night`). Idle 40 min -> `night` loops dimmed until a tap.
 - `gym/host/preview_host.cpp` + `gym/render_preview.py`: Mac preview from the same scenes.h.
+- `android/`: phone remote APK (Java BLE + WebView UI in `assets/ui/index.html`, frames from scenes.h via
+  `make_frames.py`). Build: `android/build.sh` (no Gradle) -> `android/build/stackchan-remote.apk`. Android 13+.
 - `tools/stackchan_ble.py`: head/LED/face over BLE, only while the stock Dance app is open.
 
 ## Workflow (always preview before flashing)
@@ -23,11 +26,13 @@ Pixel-art scenes on an M5Stack Stack-chan (CoreS3, ESP32-S3, 320x240 screen). Re
 ## Gotchas
 - Arduino defines macro `F`: name lambdas `FX`. Avoid range-for over braced lists.
 - Text is hand-drawn pixel glyphs so robot and preview match.
-- New scenes: stand characters at screen y ~200, keep length 15-20 s, add to SCENES[].
+- New scenes: stand characters at screen y ~200, add to SCENES[]. Calm parts get longer via a `Slow` list (story clock `t`
+  runs slower there; repeating motions use the real clock `RT`); the SCENES[] length is `slowLen(...)`.
 - Head servos (SCS0009, UART 1 Mbps, GPIO6/7, power via unknown IO-expander register) are NOT driven by this firmware.
 
 ## Rules from the user
-- Security first: the device and its stock firmware come from China; no Wi-Fi/Bluetooth in this firmware.
+- Security first: the device and its stock firmware come from China; no Wi-Fi in this firmware. Bluetooth LE only for
+  our own phone remote (user OK 2026-12-22): passkey-bonded, MITM + Secure Connections, commands only from bonded phones.
 - The user types Wi-Fi passwords and does account sign-ins themselves.
 - Never commit backups, logs, device IDs, or .env (see .gitignore). Flash backups contain the Wi-Fi password.
 - Never publish to the vendor's shared ntfy topic.

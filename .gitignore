@@ -16,3 +16,6 @@ __pycache__/
 # preview contact sheets from render_preview.py
 docs/*_keys.png
 docs/*_strip.png
+
+# Android remote: build output (frames are generated from scenes.h)
+android/build/

@@ -1,5 +1,7 @@
 // Stack-chan "day in the life" pixel scenes (gym, bus 378, ...). Lives in the spare OTA slot (ota_0).
-// Scenes play one after another. Tap = skip to the next scene. Hold 5 s = reboot back to Stack-chan.
+// Scenes play one after another. Tap = skip, double-tap = sleep, hold = fast-forward 4x, hold 10 s = back to Stack-chan.
+// Phone remote over Bluetooth LE (android/ app): next, back, pick a scene, fast, sleep/wake; it mirrors the scene and
+// shows the battery. Only a phone paired with the 6-digit code shown on this screen can send commands. No Wi-Fi.
 // Idle mode: no touch for 40 min -> the "night" scene (him asleep) loops, screen dimmed, until the next touch.
 // The night scene is never picked by the shuffle; it only plays while idle.
 // All drawing lives in scenes.h, shared with the Mac preview (host/preview_host.cpp + render_preview.py).
@@ -7,8 +9,11 @@
 #include <esp_ota_ops.h>
 #include <esp_rom_sys.h>
 #include "scenes.h"
+#include "hw.h"
+#include "cam.h"
 
 #include <string.h>
+#include <BLE.h>
 
 #ifndef GYM_ROTATION
 #define GYM_ROTATION 0  // Stack-chan's screen: rotation 0 = 320x240 the right way up
@@ -52,7 +57,7 @@ static void backToStackchan() {
 }
 
 static const uint32_t IDLE_MS = 40UL * 60UL * 1000UL;   // no touch for this long -> sleep
-static const uint8_t BRIGHT = 160, BRIGHT_SLEEP = 50;    // backlight while awake / asleep
+static uint8_t BRIGHT = 150; static const uint8_t BRIGHT_SLEEP = 115;   // backlight while awake / asleep (the night scene is already dark)
 static int sleepScene = -1;                              // index of "night" in SCENES[], found in setup()
 
 // Smart shuffle: a scene that just played sits out for the next NUM_SCENES/2 picks, and among the rest the
@@ -82,6 +87,91 @@ static int nextScene(int current) {
   return 0;
 }
 
+// ---------------------------------------------------------------- phone remote (Bluetooth LE, no Wi-Fi)
+// One service, two characteristics, both need an authenticated (passkey) bond:
+//   CMD   (write)        'n' next, 'b' back, 'p' i play, 'f'/'F' fast on/off, 's' sleep, 'w' wake, 'r' i reaction,
+//                        'h' yaw pitch (int8 deg) look, 'g' i head gesture, 'l' r g b LEDs, 'B' v brightness, 'm' text message,
+//                        'c' 1/0 camera on/off
+//   CAM   (notify)       JPEG frames in chunks: frame id, chunk index, chunk count, 0, data
+//   STATE (read/notify)  ver 2, scene, flags (1 fast, 2 sleeping, 4 charging), battery %, ms (u32), len (u32),
+//                        reaction (255 none; then ms/len are the reaction's), head pats (counter), brightness, 0
+static const BLEUUID SVC_UUID("eafec97c-c93d-4653-9b71-50fdc9fa6287");
+static const BLEUUID CMD_UUID("bdd6ec4d-25a7-48a6-978e-a886588a8caf");
+static const BLEUUID STATE_UUID("7bf82a51-669a-429d-a2ab-7e478ed2d183");
+static const BLEUUID CAM_UUID("a9c1b616-15fd-4ef6-9113-761c344fccbf");   // camera JPEG chunks (notify)
+static BLECharacteristic stateChr, camChr;
+static volatile uint16_t bleMtu = 23;
+struct Cmd { uint8_t n; uint8_t d[63]; };
+static QueueHandle_t cmdQ;                    // BLE task -> loop()
+static volatile uint32_t pairCode = 0;        // non-zero while a phone is pairing: shown on screen
+static volatile bool phoneOn = false;
+
+static void startRemote() {
+  cmdQ = xQueueCreate(16, sizeof(Cmd));
+  if (!BLE.begin("Stack-chan Day")) { esp_rom_printf("GYM ble init failed\n"); return; }
+  BLESecurity sec = BLE.getSecurity();
+  sec.setIOCapability(BLEIOCapability::DisplayOnly);   // we show a code, the phone types it
+  sec.setAuthenticationMode(true, true, true);          // bond, MITM, LE Secure Connections
+  sec.setRandomPassKey();
+  sec.regenPassKeyOnConnect(true);                      // a new code for every pairing
+  sec.setForceAuthentication(true);
+  sec.onPassKeyDisplay([](const BLEConnInfo&, uint32_t key) { pairCode = key ? key : 1; });
+  sec.onAuthenticationComplete([](const BLEConnInfo&, bool ok) { pairCode = 0; esp_rom_printf("GYM pair %s\n", ok ? "ok" : "failed"); });
+
+  BLEServer server = BLE.createServer();
+  server.onConnect([](BLEServer, const BLEConnInfo&) { phoneOn = true; });
+  server.onMtuChanged([](BLEServer&, const BLEConnInfo&, uint16_t mtu) { bleMtu = mtu; });
+  server.onDisconnect([](BLEServer, const BLEConnInfo&, uint8_t) {
+    phoneOn = false; pairCode = 0;
+    Cmd c = {1, {'F'}}; xQueueSend(cmdQ, &c, 0);       // fast-forward and camera off when the phone goes away
+    Cmd c2 = {2, {'c', 0}}; xQueueSend(cmdQ, &c2, 0);
+    bleMtu = 23;
+    BLE.startAdvertising();
+  });
+  BLEService svc = server.createService(SVC_UUID);
+  BLECharacteristic cmd = svc.createCharacteristic(CMD_UUID, BLEProperty::Write | BLEProperty::WriteNR,
+                                                   BLEPermission::WriteAuthenticated);
+  cmd.onWrite([](BLECharacteristic& chr, const BLEConnInfo& conn) {
+    if (!conn.isAuthenticated()) return;                // belt and braces: paired phones only
+    size_t n = 0;
+    const uint8_t* d = chr.getValue(&n);
+    if (!d || n == 0) return;
+    Cmd c; c.n = n > sizeof c.d ? sizeof c.d : n; memcpy(c.d, d, c.n);
+    xQueueSend(cmdQ, &c, 0);
+  });
+  stateChr = svc.createCharacteristic(STATE_UUID, BLEProperty::Read | BLEProperty::Notify, BLEPermission::ReadAuthenticated);
+  camChr = svc.createCharacteristic(CAM_UUID, BLEProperty::Notify, BLEPermission::ReadAuthenticated);
+  server.start();
+  BLEAdvertising adv = BLE.getAdvertising();
+  adv.addServiceUUID(SVC_UUID);
+  adv.start();
+  esp_rom_printf("GYM ble ready\n");
+}
+
+struct __attribute__((packed)) RemoteState { uint8_t ver, scene, flags, battery; uint32_t ms, len; uint8_t react, pats, bright, pad; };
+
+// a message from the phone: speech bubble across the top of the screen
+static char message[64] = "";
+static uint32_t messageUntil = 0;
+static void drawMessage() {
+  if (!message[0] || millis() > messageUntil) return;
+  char line[3][20] = {"", "", ""};
+  int ln = 0, col = 0;
+  for (const char* w = message; *w && ln < 3;) {            // word wrap, 18 chars a line
+    while (*w == ' ') w++;
+    int len = 0; while (w[len] && w[len] != ' ') len++;
+    if (len > 18) len = 18;
+    if (col && col + 1 + len > 18) { ln++; col = 0; if (ln >= 3) break; }
+    if (col) line[ln][col++] = ' ';
+    memcpy(line[ln] + col, w, len); col += len; line[ln][col] = 0; w += len;
+  }
+  const int rows = (col || ln == 0) ? ln + 1 : ln, h = 14 + rows * 20;
+  canvas.fillRoundRect(8, 8, 304, h, 10, TFT_WHITE);
+  canvas.drawRoundRect(8, 8, 304, h, 10, TFT_BLACK);
+  canvas.fillTriangle(40, 8 + h - 1, 56, 8 + h - 1, 38, 8 + h + 12, TFT_WHITE);
+  for (int i = 0; i < rows && i < 3; i++) gfx.text(line[i], 18, 16 + i * 20, C_OUT, F_BIG);
+}
+
 void setup() {
   auto cfg = M5.config();
   M5.begin(cfg);
@@ -93,15 +183,26 @@ void setup() {
   canvas.createSprite(320, 240);
   esp_rom_printf("GYM scenes=%d sleep=%d rot=%d w=%d h=%d\n", NUM_SCENES, sleepScene, GYM_ROTATION,
                  (int)M5.Display.width(), (int)M5.Display.height());
+  hw::begin();                            // the head only moves when the phone's Head tab asks
+  startRemote();
 }
 
 void loop() {
   static int scene = nextScene(-1);
-  static const uint32_t HOLD_MS = 5000;  // long press to boot stock Stack-chan
-  static uint32_t sceneStart = millis(), pressStart = 0, lastTouch = millis();
-  static bool pressing = false, longFired = false, sleeping = false;
+  static const uint32_t HOLD_MS = 10000;  // long press to boot stock Stack-chan
+  static const uint32_t FAST_MS = 600;    // held longer than a tap: fast-forward the scene
+  static uint32_t sceneT = 0, lastFrame = millis(), pressStart = 0, lastTouch = millis();  // sceneT: scene clock (runs 4x when fast)
+  static bool pressing = false, longFired = false, sleeping = false, phoneFast = false;
+  static int history[12], histN = 0;      // scenes played before this one, for "back"
+  static uint8_t battery = 0, charging = 0;
+  static uint32_t lastBatt = 0, lastNotify = 0;
+  static int react = -1;                  // a reaction playing over the scene (scene time waits)
+  static uint32_t reactT = 0, lastPat = 0;
+  static uint8_t pats = 0, ledR = 0, ledG = 0, ledB = 0;
+  static bool wasTouched = false;
   const uint32_t now = millis();
-  bool skip = false;
+  bool skip = false, sleepNow = false, wakeNow = false, back = false;
+  int pick = -1;
 
   M5.update();
   int holdPct = 0;
@@ -113,32 +214,142 @@ void loop() {
     if (held >= HOLD_MS && !longFired) { longFired = true; backToStackchan(); }
   } else if (pressing) {
     pressing = false;
-    if (!longFired && now - pressStart < 600) skip = true;  // tap = next scene
+    if (!longFired && now - pressStart < 600) {             // tap = next scene, double-tap = sleep now
+      static uint32_t lastTap = 0;
+      if (!sleeping && now - lastTap < 450) sleepNow = true; else skip = true;
+      lastTap = sleeping ? 0 : now;                         // a tap that wakes him never counts
+    }
   }
 
-  const bool done = SCENES[scene].draw(gfx, now - sceneStart);
-  if (now < 8000) gfx.text("tap: next   hold 5s: Stack-chan", 8, 228, C_TEXT, F_HINT);
+  auto startReact = [&](int i) {
+    react = i; reactT = 0;                                  // face only: no head move, LEDs stay as they are
+    esp_rom_printf("GYM react -> %s\n", REACTS[i].name);
+  };
+  // head pat: a happy reaction (and the phone hears about it)
+  const bool t = (now % 60) < 20 ? hw::touched() : wasTouched;
+  if (t && !wasTouched && now - lastPat > 1200) {
+    static const int happy[] = {5, 7, 1, 0, 6};
+    lastPat = now; pats++; lastTouch = now;
+    startReact(happy[esp_random() % 5]);
+  }
+  wasTouched = t;
+
+  Cmd c;                                                    // commands from the phone
+  while (cmdQ && xQueueReceive(cmdQ, &c, 0) == pdTRUE) {
+    if (c.n == 0) continue;
+    const char k = (char)c.d[0];
+    const int a = c.n > 1 ? c.d[1] : -1;
+    lastTouch = now;                                        // the phone counts as a touch for the idle timer
+    if (k == 'n') { if (react >= 0) react = -1; else if (sleeping) wakeNow = true; else skip = true; }
+    else if (k == 'b') { if (react >= 0) react = -1; else if (sleeping) wakeNow = true; else back = true; }
+    else if (k == 'p') { if (a >= 0 && a < NUM_SCENES) pick = a; react = -1; }
+    else if (k == 'r') { if (a >= 0 && a < NUM_REACTS) startReact(a); }
+    else if (k == 'h' && c.n >= 3) hw::look((int8_t)c.d[1], (int8_t)c.d[2], 250);
+    else if (k == 'g' && a >= 0) hw::gesture(a);
+    else if (k == 'l' && c.n >= 4) { ledR = c.d[1]; ledG = c.d[2]; ledB = c.d[3]; hw::leds(ledR, ledG, ledB); }
+    else if (k == 'c') { if (a == 1) cam::start(); else cam::stop(); }
+    else if (k == 'B' && a >= 10) { BRIGHT = a; if (!sleeping) M5.Display.setBrightness(BRIGHT); }
+    else if (k == 'm') {
+      int j = 0;
+      for (int i = 1; i < c.n && j < (int)sizeof message - 1; i++) message[j++] = (c.d[i] >= 32 && c.d[i] < 127) ? c.d[i] : '?';
+      message[j] = 0; messageUntil = now + 8000;
+    }
+    else if (k == 'f') phoneFast = true;
+    else if (k == 'F') phoneFast = false;
+    else if (k == 's') { sleepNow = true; react = -1; }
+    else if (k == 'w') wakeNow = sleeping;
+  }
+
+  const bool fast = phoneFast || (pressing && now - pressStart >= FAST_MS);   // hold = fast-forward
+  const uint32_t realDt = now - lastFrame, dt = realDt * (fast ? 4 : 1);
+  lastFrame = now;
+  bool done = false;
+  if (react >= 0 && skip) { skip = false; react = -1; }   // a tap ends the reaction
+  if (react >= 0) {                                        // reaction on top: the scene waits underneath
+    reactT += realDt;
+    REACTS[react].draw(gfx, reactT);                       // loops until a tap or another pick
+  }
+  if (react < 0) { sceneT += dt; done = SCENES[scene].draw(gfx, sceneT); }
+  hw::headUpdate();
+  if (now < 8000) gfx.text("tap: next   hold 10s: Stack-chan", 8, 228, C_TEXT, F_HINT);
   if (holdPct > 0) canvas.fillRect(0, 236, 320 * holdPct / 100, 4, C_SIGNTXT);
+  drawMessage();
+  if (cam::on) { canvas.fillCircle(306, 14, 6, TFT_RED); canvas.drawCircle(306, 14, 7, TFT_WHITE); }   // camera is on
+  if (pairCode) {                                           // a phone is pairing: show the code to type in
+    char buf[24];
+    snprintf(buf, sizeof buf, "%06lu", (unsigned long)pairCode);
+    canvas.fillRect(40, 70, 240, 100, TFT_BLACK);
+    canvas.drawRect(40, 70, 240, 100, TFT_WHITE);
+    gfx.text("Phone pairing code", 88, 86, C_TEXT, F_HINT);
+    canvas.setFont(&fonts::Font8x8C64); canvas.setTextSize(4); canvas.setTextColor(TFT_WHITE);
+    canvas.setTextDatum(top_center); canvas.drawString(buf, 160, 110);
+  }
   canvas.pushSprite(0, 0);
 
-  if (sleeping && skip) {                                  // touched while asleep: wake up, back to the shuffle
-    sleeping = false;
-    M5.Display.setBrightness(BRIGHT);
-    scene = nextScene(scene);
-    sceneStart = millis();
-    esp_rom_printf("GYM wake -> %s\n", SCENES[scene].name);
+  auto go = [&](int to, bool remember) {
+    if (remember && scene != sleepScene) { if (histN == 12) { memmove(history, history + 1, 11 * sizeof(int)); histN = 11; } history[histN++] = scene; }
+    scene = to; sceneT = 0;
+    esp_rom_printf("GYM scene -> %s\n", SCENES[scene].name);
+  };
+  auto wake = [&]() { sleeping = false; M5.Display.setBrightness(BRIGHT); };
+  if (pick >= 0) {                                         // the phone picked a scene (night = sleep)
+    if (pick == sleepScene) sleepNow = true;
+    else { if (sleeping) wake(); go(pick, true); }
+  }
+  if (pick >= 0 && !sleepNow) {
+  } else if (sleeping && (skip || wakeNow)) {              // touched while asleep: wake up, back to the shuffle
+    wake();
+    go(nextScene(scene), false);
+  } else if (back && histN > 0) {
+    go(history[--histN], false);
   } else if (sleeping && done) {                           // keep sleeping: loop from after the lights went down
-    sceneStart = millis() - night::T_LIGHTS - 1000;
-  } else if (!sleeping && sleepScene >= 0 && now - lastTouch >= IDLE_MS) {
+    sceneT = night::T_LIGHTS + 1000;
+  } else if (!sleeping && sleepScene >= 0 && (sleepNow || now - lastTouch >= IDLE_MS)) {
     sleeping = true;                                       // idle: go to sleep until the next touch
     M5.Display.setBrightness(BRIGHT_SLEEP);
     scene = sleepScene;
-    sceneStart = millis();
+    sceneT = 0;
     esp_rom_printf("GYM idle -> sleep\n");
-  } else if (done || skip) {
-    scene = nextScene(scene);
-    sceneStart = millis();
-    esp_rom_printf("GYM scene -> %s\n", SCENES[scene].name);
+  } else if (done || skip || back) {
+    go(nextScene(scene), true);
   }
-  delay(16);
+
+  if (now - lastBatt > 5000 || lastBatt == 0) {            // battery: read every 5 s
+    lastBatt = now;
+    const int b = M5.Power.getBatteryLevel();
+    battery = b < 0 ? 255 : (uint8_t)b;
+    charging = M5.Power.isCharging() == m5::Power_Class::is_charging ? 1 : 0;
+  }
+  static int lastScene = -1;
+  static int lastReact = -1;
+  if (phoneOn && stateChr && (now - lastNotify >= 300 || scene != lastScene || react != lastReact)) {   // tell the phone what's on screen
+    lastNotify = now; lastScene = scene; lastReact = react;
+    RemoteState st = {2, (uint8_t)scene, (uint8_t)((fast ? 1 : 0) | (sleeping ? 2 : 0) | (charging ? 4 : 0)), battery,
+                      react >= 0 ? reactT % REACTS[react].lenMs : sceneT, react >= 0 ? REACTS[react].lenMs : SCENES[scene].lenMs,
+                      (uint8_t)(react >= 0 ? react : 255), pats, BRIGHT, 0};
+    stateChr.setValue((const uint8_t*)&st, sizeof st);
+    if (stateChr.getSubscribedCount() > 0) stateChr.notify();
+  }
+  // camera frames to the phone (only while it asked for them)
+  static uint32_t lastCam = 0;
+  static uint8_t frameId = 0;
+  if (cam::on && phoneOn && camChr && camChr.getSubscribedCount() > 0 && bleMtu > 40 && now - lastCam >= 120) {
+    lastCam = now;
+    uint8_t* jpg = nullptr; size_t len = 0;
+    if (cam::grab(&jpg, &len)) {
+      const size_t room = bleMtu - 3 - 4, count = (len + room - 1) / room;
+      if (count < 256) {
+        uint8_t pkt[520];
+        frameId++;
+        for (size_t i = 0; i < count; i++) {
+          const size_t n = (i + 1) * room > len ? len - i * room : room;
+          pkt[0] = frameId; pkt[1] = (uint8_t)i; pkt[2] = (uint8_t)count; pkt[3] = 0;
+          memcpy(pkt + 4, jpg + i * room, n);
+          for (int tries = 0; tries < 30 && !camChr.notify(pkt, n + 4); tries++) delay(3);   // wait for buffer space
+        }
+      }
+      free(jpg);
+    }
+  }
+  delay(cam::on ? 2 : 16);
 }
