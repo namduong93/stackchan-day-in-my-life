@@ -256,3 +256,13 @@ Power Saving | Hardware Test: Microphone, RGB Strip | Unbind & Reset ("Unbind an
 - Camera (gym/cam.h, GC0308): off until the phone asks ('c' 1/0), red dot on screen while on, JPEG chunks over the
   CAM notify characteristic. Off on disconnect. It shares the internal I2C bus (In_I2C released around init).
 - App: Reactions / Head / Camera / More tabs (message, LED colour, brightness, pat count). make_frames.py skips unchanged scenes.
+
+## 2026-12-26 — idle shows coding by day, sleeping at night
+- Idle (40 min no touch, double-tap, or phone 's'): 8:00-22:59 Sydney time -> `office` scene loops (him coding),
+  normal backlight; 23:00-7:59 -> `night` loops, dimmed. While idle it rechecks every 30 s, so at 23:00 the lights go
+  off and at 8:00 he starts coding. Picking "night" on the phone forces night until woken.
+- Clock: PCF8563 holds UTC (stock firmware syncs it over NTP; boot log "rtc synced to system (UTC)"). `clockBegin()`
+  copies it to the system clock and sets TZ "AEST-10AEDT,M10.1.0,M4.1.0/3" (Sydney with DST). If the RTC year is
+  not sane, idle always uses night. Boot log prints "GYM clock ok=1 local ...".
+- RTC drift is a few s/day; it's only re-synced when the stock firmware runs with Wi-Fi.
+- Removed UTF-8 BOMs from gym/src/ftservo files: arduino-cli 1.3.1 on the Mac failed with "'\ufeff' does not name a type".

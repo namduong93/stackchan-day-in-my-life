@@ -2,13 +2,17 @@
 // Scenes play one after another. Tap = skip, double-tap = sleep, hold = fast-forward 4x, hold 10 s = back to Stack-chan.
 // Phone remote over Bluetooth LE (android/ app): next, back, pick a scene, fast, sleep/wake; it mirrors the scene and
 // shows the battery. Only a phone paired with the 6-digit code shown on this screen can send commands. No Wi-Fi.
-// Idle mode: no touch for 40 min -> the "night" scene (him asleep) loops, screen dimmed, until the next touch.
+// Idle mode: no touch for 40 min -> 8:00-22:59 Sydney time the "office" scene (him coding) loops; 23:00-7:59 the
+// "night" scene (him asleep) loops, screen dimmed. It switches over at 23:00 / 8:00, and the next touch wakes it.
+// Time comes from the PCF8563 clock chip (UTC, set by the stock firmware over the internet). No valid time -> night.
 // The night scene is never picked by the shuffle; it only plays while idle.
 // All drawing lives in scenes.h, shared with the Mac preview (host/preview_host.cpp + render_preview.py).
 #include <M5Unified.h>
 #include <esp_ota_ops.h>
 #include <esp_rom_sys.h>
 #include "scenes.h"
+#include <time.h>
+#include <sys/time.h>
 #include "hw.h"
 #include "cam.h"
 
@@ -59,6 +63,33 @@ static void backToStackchan() {
 static const uint32_t IDLE_MS = 40UL * 60UL * 1000UL;   // no touch for this long -> sleep
 static uint8_t BRIGHT = 150; static const uint8_t BRIGHT_SLEEP = 115;   // backlight while awake / asleep (the night scene is already dark)
 static int sleepScene = -1;                              // index of "night" in SCENES[], found in setup()
+static int codeScene = -1;                               // index of "office": what idle shows in the daytime
+static bool clockOK = false;                             // the RTC had a sane time at boot
+
+// RTC (UTC) -> system clock, then Sydney local time with daylight saving.
+static void clockBegin() {
+  const auto dt = M5.Rtc.getDateTime();
+  if (dt.date.year >= 2025 && dt.date.year < 2100) {
+    struct tm tm = {};
+    tm.tm_year = dt.date.year - 1900; tm.tm_mon = dt.date.month - 1; tm.tm_mday = dt.date.date;
+    tm.tm_hour = dt.time.hours; tm.tm_min = dt.time.minutes; tm.tm_sec = dt.time.seconds;
+    setenv("TZ", "UTC0", 1); tzset();
+    struct timeval tv = {mktime(&tm), 0};
+    settimeofday(&tv, nullptr);
+    clockOK = true;
+  }
+  setenv("TZ", "AEST-10AEDT,M10.1.0,M4.1.0/3", 1); tzset();
+  time_t now = time(nullptr); struct tm lt; localtime_r(&now, &lt);
+  esp_rom_printf("GYM clock ok=%d local %04d-%02d-%02d %02d:%02d\n", clockOK, lt.tm_year + 1900, lt.tm_mon + 1,
+                 lt.tm_mday, lt.tm_hour, lt.tm_min);
+}
+
+// What idle should show right now: coding 8:00-22:59, asleep otherwise (or when the time is unknown).
+static int idleScene() {
+  if (!clockOK || codeScene < 0) return sleepScene;
+  time_t now = time(nullptr); struct tm lt; localtime_r(&now, &lt);
+  return (lt.tm_hour >= 8 && lt.tm_hour < 23) ? codeScene : sleepScene;
+}
 
 // Smart shuffle: a scene that just played sits out for the next NUM_SCENES/2 picks, and among the rest the
 // ones that haven't shown for longest are more likely (weight = rounds since last shown, squared). Random, no
@@ -177,7 +208,11 @@ void setup() {
   M5.begin(cfg);
   M5.Display.setRotation(GYM_ROTATION);
   M5.Display.setBrightness(BRIGHT);
-  for (int i = 0; i < NUM_SCENES; i++) if (strcmp(SCENES[i].name, "night") == 0) sleepScene = i;
+  for (int i = 0; i < NUM_SCENES; i++) {
+    if (strcmp(SCENES[i].name, "night") == 0) sleepScene = i;
+    if (strcmp(SCENES[i].name, "office") == 0) codeScene = i;
+  }
+  clockBegin();
   canvas.setPsram(true);
   canvas.setColorDepth(16);
   canvas.createSprite(320, 240);
@@ -193,6 +228,8 @@ void loop() {
   static const uint32_t FAST_MS = 600;    // held longer than a tap: fast-forward the scene
   static uint32_t sceneT = 0, lastFrame = millis(), pressStart = 0, lastTouch = millis();  // sceneT: scene clock (runs 4x when fast)
   static bool pressing = false, longFired = false, sleeping = false, phoneFast = false;
+  static bool forceNight = false;         // the phone picked "night": stay asleep whatever the time
+  static uint32_t lastClock = 0;
   static int history[12], histN = 0;      // scenes played before this one, for "back"
   static uint8_t battery = 0, charging = 0;
   static uint32_t lastBatt = 0, lastNotify = 0;
@@ -291,25 +328,35 @@ void loop() {
     scene = to; sceneT = 0;
     esp_rom_printf("GYM scene -> %s\n", SCENES[scene].name);
   };
-  auto wake = [&]() { sleeping = false; M5.Display.setBrightness(BRIGHT); };
+  auto wake = [&]() { sleeping = false; forceNight = false; M5.Display.setBrightness(BRIGHT); };
   if (pick >= 0) {                                         // the phone picked a scene (night = sleep)
-    if (pick == sleepScene) sleepNow = true;
+    if (pick == sleepScene) {
+      sleepNow = true; forceNight = true;
+      if (sleeping && scene != sleepScene) { scene = sleepScene; sceneT = 0; M5.Display.setBrightness(BRIGHT_SLEEP); }
+    }
     else { if (sleeping) wake(); go(pick, true); }
   }
+  bool clockSwitch = false;                                // idle: check the clock every 30 s
+  if (sleeping && !forceNight && now - lastClock >= 30000) { lastClock = now; clockSwitch = idleScene() != scene; }
   if (pick >= 0 && !sleepNow) {
   } else if (sleeping && (skip || wakeNow)) {              // touched while asleep: wake up, back to the shuffle
     wake();
     go(nextScene(scene), false);
   } else if (back && histN > 0) {
     go(history[--histN], false);
-  } else if (sleeping && done) {                           // keep sleeping: loop from after the lights went down
-    sceneT = night::T_LIGHTS + 1000;
-  } else if (!sleeping && sleepScene >= 0 && (sleepNow || now - lastTouch >= IDLE_MS)) {
-    sleeping = true;                                       // idle: go to sleep until the next touch
-    M5.Display.setBrightness(BRIGHT_SLEEP);
-    scene = sleepScene;
+  } else if (sleeping && done) {                           // keep looping: night from after the lights went down
+    sceneT = scene == sleepScene ? night::T_LIGHTS + 1000 : 0;
+  } else if (clockSwitch) {
+    scene = idleScene();                                   // 8:00 -> start coding, 23:00 -> lights off, sleep
     sceneT = 0;
-    esp_rom_printf("GYM idle -> sleep\n");
+    M5.Display.setBrightness(scene == sleepScene ? BRIGHT_SLEEP : BRIGHT);
+    esp_rom_printf("GYM idle -> %s (clock)\n", SCENES[scene].name);
+  } else if (!sleeping && sleepScene >= 0 && (sleepNow || now - lastTouch >= IDLE_MS)) {
+    sleeping = true;                                       // idle until the next touch: coding by day, asleep at night
+    scene = forceNight ? sleepScene : idleScene();
+    M5.Display.setBrightness(scene == sleepScene ? BRIGHT_SLEEP : BRIGHT);
+    sceneT = 0;
+    esp_rom_printf("GYM idle -> %s\n", SCENES[scene].name);
   } else if (done || skip || back) {
     go(nextScene(scene), true);
   }
