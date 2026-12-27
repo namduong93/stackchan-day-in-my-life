@@ -41,6 +41,12 @@ static void leds(uint8_t r, uint8_t g, uint8_t b) {
 static int curYaw = 0, curPitch = 10;
 static uint32_t lastMove = 0;
 static bool torqueOn = false;
+static bool vmOn = false;                         // servo power (PY32 pin 0): only on while the head moves
+static void servoPower(bool on) {                 // off when still: powered idle servos whine ("reeee"), worst on USB
+  if (!py32 || on == vmOn) return;
+  pinWrite(0, on); vmOn = on;
+  if (on) delay(250);                             // let the servos boot before the first command
+}
 struct Key { int8_t yaw, pitch; uint16_t ms; };
 static Key keys[16];
 static int nKeys = 0, keyAt = 0;
@@ -48,6 +54,7 @@ static uint32_t keyStart = 0;
 
 static void servoTo(int yaw, int pitch, int ms) {
   if (!servoOk) return;
+  servoPower(true);
   yaw = yaw < -80 ? -80 : (yaw > 80 ? 80 : yaw);
   pitch = pitch < 0 ? 0 : (pitch > 45 ? 45 : pitch);
   auto pos = [](int id, int deg) { int p = zero[id] + deg * 16 / 5; return p < 0 ? 0 : (p > 1000 ? 1000 : p); };
@@ -91,6 +98,7 @@ static void headUpdate() {
   }
   if (servoOk && torqueOn && !nKeys && now - lastMove > 1500) {   // let go when still: quiet, no buzzing
     bus.EnableTorque(1, 0); bus.EnableTorque(2, 0); torqueOn = false;
+    servoPower(false);
   }
 }
 
@@ -106,7 +114,7 @@ static void begin() {
     if (v != 0 && v != 0xFF) { py32 = true; break; }
   }
   if (py32) {
-    pinOut(0, false); pinWrite(0, true);           // servo power on
+    pinOut(0, false); pinWrite(0, false);          // servo power off until the head moves
     pinOut(13, true);                              // LED data pin
     wr(PY32, 0x24, 12);
     delay(50); leds(0, 0, 0);

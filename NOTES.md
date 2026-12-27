@@ -270,3 +270,7 @@ Power Saving | Hardware Test: Microphone, RGB Strip | Unbind & Reset ("Unbind an
   (stock firmware turns it on; ours never touched the speaker). setup() now powers it down (reg 0x04 = 0x4001) and holds
   it in reset (AW9523 0x58 reg 0x02 bit 2 off). Not yet confirmed on the robot. If it still buzzes: servo hum or
   charger/dock noise.
+- 2026-12-27: User: the buzz is an electronic "reeee" from the robot, also right after it powers on from USB (not the
+  speaker). Suspect: hw::begin() switched servo power (PY32 pin 0, VM EN) on at boot and never off. Now servo power is
+  off at boot, switched on (250 ms settle) on the first head move, and off again with the torque release 1.5 s after
+  the head stops (hw::servoPower). Not yet confirmed on the robot.
