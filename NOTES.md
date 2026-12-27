@@ -266,3 +266,7 @@ Power Saving | Hardware Test: Microphone, RGB Strip | Unbind & Reset ("Unbind an
   not sane, idle always uses night. Boot log prints "GYM clock ok=1 local ...".
 - RTC drift is a few s/day; it's only re-synced when the stock firmware runs with Wi-Fi.
 - Removed UTF-8 BOMs from gym/src/ftservo files: arduino-cli 1.3.1 on the Mac failed with "'\ufeff' does not name a type".
+- 2026-12-27: User hears a high "re re re" buzz when plugging in the charger. Likely the AW88298 speaker amp left on
+  (stock firmware turns it on; ours never touched the speaker). setup() now powers it down (reg 0x04 = 0x4001) and holds
+  it in reset (AW9523 0x58 reg 0x02 bit 2 off). Not yet confirmed on the robot. If it still buzzes: servo hum or
+  charger/dock noise.

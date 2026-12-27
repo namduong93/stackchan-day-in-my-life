@@ -206,6 +206,10 @@ static void drawMessage() {
 void setup() {
   auto cfg = M5.config();
   M5.begin(cfg);
+  // Speaker off. These scenes are silent, but the AW88298 amp can be left on by the stock firmware with no sound
+  // going in, and then it buzzes ("re re re"), loudest on the charger. Power it down and hold it in reset (AW9523 P0_2).
+  { const uint8_t pd[2] = {0x40, 0x01}; M5.In_I2C.writeRegister(0x36, 0x04, pd, 2, 400000); }   // PWDN=1
+  M5.In_I2C.bitOff(0x58, 0x02, 0x04, 400000);
   M5.Display.setRotation(GYM_ROTATION);
   M5.Display.setBrightness(BRIGHT);
   for (int i = 0; i < NUM_SCENES; i++) {
